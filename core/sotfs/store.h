@@ -25,6 +25,8 @@
  *   "trace/" + posición (u64 BE)          un registro de sotTrace (sot/trace.h), 112 bytes, en el
  *                                         orden en que llegó. La posición empieza en 1 y no se reusa.
  *   "meta/trace-next"                     u64 LE: la posición del próximo registro de sotTrace.
+ *   "payload/" + posición (u64 BE)        la carga de un señuelo (sot/evidence.h): encabezado y mensaje.
+ *   "meta/payload-next"                   u64 LE: la posición de la próxima carga.
  *
  * Un nombre es [A-Za-z0-9._-]{1,32}: no puede tener '/', y por eso el prefijo
  * de un blob nunca es prefijo de otro.
@@ -102,6 +104,7 @@ typedef struct store {
     uint64_t blobs;             /* manifiestos que hay */
     store_stats_t stats;
     uint64_t trace_next;        /* la posición del próximo registro de sotTrace */
+    uint64_t payload_next;      /* la posición de la próxima carga de un señuelo */
 } store_t;
 
 typedef struct store_blob_info {
@@ -137,6 +140,15 @@ store_err_t store_trace_put(store_t *st, const uint8_t *records, uint32_t n);
 uint64_t store_trace_count(const store_t *st);
 /* El registro de esa posición, verificado contra la raíz. */
 store_err_t store_trace_get(store_t *st, uint64_t position, uint8_t out[STORE_TRACE_BYTES]);
+
+/* ---- cargas de señuelos (v1.3) ---- */
+
+/* Guarda una carga (lo que mandó quien recibió un señuelo) en la posición que sigue. Una
+ * transacción. `len` de 1 a STORE_MREPRO_MAX. El módulo no la interpreta. */
+store_err_t store_payload_put(store_t *st, const uint8_t *payload, uint32_t len);
+/* Cuántas hay guardadas: van de la posición 1 a esta. */
+uint64_t store_payload_count(const store_t *st);
+store_err_t store_payload_get(store_t *st, uint64_t position, uint8_t *out, uint32_t cap, uint32_t *len);
 store_err_t store_mrepro_get(store_t *st, uint64_t seq, uint8_t *out, uint32_t cap, uint32_t *len);
 
 /* ---- blobs ---- */

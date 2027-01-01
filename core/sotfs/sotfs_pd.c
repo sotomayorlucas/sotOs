@@ -599,17 +599,31 @@ static bool evidence_well_formed(uint16_t kind, const uint8_t *payload, uint32_t
         return m.magic == SOT_MREPRO_MAGIC && m.input_len <= SOT_MREPRO_INPUT_MAX && m.reply_len <= SOT_MREPRO_REPLY_MAX
                && len == sizeof m + m.input_len + m.reply_len;
     }
+    if (kind == SOT_EVID_PAYLOAD && len >= sizeof(sot_payload_t)) {
+        sot_payload_t p;
+        memcpy(&p, payload, sizeof p);
+        return p.magic == SOT_PAYLOAD_MAGIC && p.len <= SOT_PAYLOAD_MAX && len == sizeof p + p.len;
+    }
     return false;
 }
 
 /* Un registro del gate, ya validado, a donde le toca: los eventos a la bitácora (se
- * agregan y salen en el próximo grupo) y los `.mrepro` a sotDB (una transacción cada uno,
- * confirmada antes de seguir). */
-static void evidence_store(uint16_t kind, const uint8_t *payload, uint32_t len)
+ * agregan y salen en el próximo grupo) y los `.mrepro` y las cargas de los señuelos a sotDB
+ * (una transacción cada uno, confirmada antes de seguir). A una carga se le pone el número
+ * de montaje, como a los registros de sotTrace: es lo que después las junta. */
+static void evidence_store(uint16_t kind, uint8_t *payload, uint32_t len)
 {
     uint64_t seq;
-    bool stored = kind == SOT_EVID_EVENT ? sotfs_append(&fs, SOTFS_T_EVENT, payload, len) == SOTFS_OK
-                                         : store_mrepro_put(&store, payload, len, &seq) == STORE_OK;
+    bool stored;
+    if (kind == SOT_EVID_EVENT) {
+        stored = sotfs_append(&fs, SOTFS_T_EVENT, payload, len) == SOTFS_OK;
+    } else if (kind == SOT_EVID_MREPRO) {
+        stored = store_mrepro_put(&store, payload, len, &seq) == STORE_OK;
+    } else {
+        uint32_t mount = (uint32_t)fs.stats.mounts;
+        memcpy(payload + offsetof(sot_payload_t, mount), &mount, sizeof mount);
+        stored = store_payload_put(&store, payload, len) == STORE_OK;
+    }
     if (!stored) {
         n_not_stored++;         /* bitácora llena o en solo lectura, o sotDB sin servicio: cada uno lleva su cuenta */
     }
@@ -1129,13 +1143,20 @@ static void trace_export(uint32_t last)
 {
     static struct {
         char domain[sizeof SOT_TRACE_EXPORT_DOMAIN];
-        uint8_t count[8], first[8], generation[8], root[32], records[32];
+        uint8_t count[8], first[8], generation[8], root[32], records[32], payload_count[8], payloads[32];
     } message;
     sot_trace_rec_t rec;
     sotdb_info_t info;
     mc_sha256_t hash;
+    static struct {
+        sot_payload_t head;
+        uint8_t bytes[SOT_PAYLOAD_MAX];
+    } lure;
+    static char lure_text[2 * SOT_PAYLOAD_MAX + 1];
+    mc_sha256_t lure_hash;
     uint8_t signature[64], position[8];
     char text[2 * 64 + 1];
+    uint64_t lures = store_payload_count(&store);
     uint64_t have = store_trace_count(&store);
     uint64_t first = last == 0 || last >= have ? 1 : have - last + 1;
     if (have == 0) {
@@ -1163,27 +1184,52 @@ static void trace_export(uint32_t last)
         hex(text, rec.chain, sizeof rec.chain);
         sddf_dprintf("\"src\":%u,\"cadena\":\"%s\"}\n", rec.source, text);
     }
+    /* Las cargas de los señuelos, todas: lo que mandó cada uno que recibió un señuelo. Van enteras
+     * aunque se hayan pedido solo los últimos registros: son pocas, y son lo que más interesa. */
+    mc_sha256_init(&lure_hash);
+    for (uint64_t at = 1; at <= lures; at++) {
+        uint32_t len = 0;
+        store_err_t rc = store_payload_get(&store, at, (uint8_t *)&lure, sizeof lure, &len);
+        if (rc != STORE_OK || len < sizeof lure.head || len != sizeof lure.head + lure.head.len) {
+            refuse_store(rc != STORE_OK ? rc : STORE_E_INVAL);
+            return;
+        }
+        for (unsigned i = 0; i < 8; i++) {
+            position[i] = (uint8_t)(at >> (8 * i));
+        }
+        mc_sha256_update(&lure_hash, position, sizeof position);
+        mc_sha256_update(&lure_hash, &lure, len);
+        hex(lure_text, lure.bytes, lure.head.len);
+        sddf_dprintf("sotfs: traza-carga {\"pos\":%lu,\"montaje\":%u,\"evento\":%lu,\"slot\":%u,\"conn\":%u,\"tipo\":\"%s\",\"clase\":%u,"
+                     "\"estado\":%u,\"largo\":%u,\"bytes\":\"%s\"}\n", at, lure.head.mount, lure.head.event_seq, lure.head.slot,
+                     lure.head.conn, sot_trace_kind(lure.head.kind), lure.head.kind, lure.head.status, lure.head.len, lure_text);
+    }
     memset(&message, 0, sizeof message);
     memcpy(message.domain, SOT_TRACE_EXPORT_DOMAIN, sizeof message.domain);
     for (unsigned i = 0; i < 8; i++) {
         message.count[i] = (uint8_t)((have - first + 1) >> (8 * i));
         message.first[i] = (uint8_t)(first >> (8 * i));
         message.generation[i] = (uint8_t)(info.generation >> (8 * i));
+        message.payload_count[i] = (uint8_t)(lures >> (8 * i));
     }
     memcpy(message.root, info.root, sizeof message.root);
     mc_sha256_final(&hash, message.records);
+    mc_sha256_final(&lure_hash, message.payloads);
     mc_ed25519_sign(MC_LINK_SEED, MC_LINK_PUBLIC, &message, sizeof message, signature);
     hex(text, message.root, sizeof message.root);
     sddf_dprintf("sotfs: traza-firma {\"registros\":%lu,\"desde\":%lu,\"hasta\":%lu,\"generacion\":%lu,\"raiz\":\"%s\",", have - first + 1, first, have,
                  info.generation, text);
     hex(text, message.records, sizeof message.records);
-    sddf_dprintf("\"sha256\":\"%s\",", text);
+    sddf_dprintf("\"sha256\":\"%s\",\"cargas\":%lu,", text, lures);
+    hex(text, message.payloads, sizeof message.payloads);
+    sddf_dprintf("\"sha256_cargas\":\"%s\",", text);
     hex(text, signature, sizeof signature);
     sddf_dprintf("\"clave\":\"%s\",\"firma\":\"%s\"}\n", MC_LINK_KEY_IS_EPHEMERAL ? "desarrollo" : "propia", text);
     say_field("paquete forense: ", have - first + 1);
     say_field(" registros de sotTrace (", first);
     say_field(" a ", have);
-    say_field("), generacion ", info.generation);
+    say_field(") y ", lures);
+    say_field(" cargas de senuelos, generacion ", info.generation);
     say(MC_LINK_KEY_IS_EPHEMERAL ? ", firmado con la clave PUBLICA de desarrollo.\n" : ", firmado.\n");
     say("Salio por el serie: se comprueba afuera con tools/verify_forensic_bundle.py");
 }

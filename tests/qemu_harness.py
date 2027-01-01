@@ -112,17 +112,19 @@ class Qemu:
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
         # Un puerto del host por slot: host_port llega a :502 (slot 0), host_port1 a :5020 (slot 1)
-        # host_port2 a :20000 (slot 2, DNP3), host_port3 a :6379 (slot 3, RESP) y host_port4 a
-        # :5030 (slot 4, dAVE). Los slots 3 y 4 son señuelos y desde v1.3 tienen dirección propia
-        # (L_DECOY3_IP y L_DECOY4_IP de layout.h): a ellos se llega por esa dirección.
-        self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = self.host_port4 = None
+        # host_port2 a :20000 (slot 2, DNP3), host_port3 a :6379 (slot 3, RESP), host_port4 a
+        # :5030 (slot 4, dAVE) y host_port5 a :8080 (slot 5, HTTP). Los slots 3 y 4 son señuelos y
+        # desde v1.3 tienen dirección propia (L_DECOY3_IP y L_DECOY4_IP de layout.h): a ellos se
+        # llega por esa dirección.
+        self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = self.host_port4 = self.host_port5 = None
         if net:
-            self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4 = (
-                free_port() for _ in range(5))
+            self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4, self.host_port5 = (
+                free_port() for _ in range(6))
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
                                 'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-10.0.2.16:6379,'
-                                'hostfwd=tcp:127.0.0.1:%d-10.0.2.17:5030' % (
-                                    self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4),
+                                'hostfwd=tcp:127.0.0.1:%d-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:%d-:8080' % (
+                                    self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4,
+                                    self.host_port5),
                      '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')]
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,

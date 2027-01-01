@@ -123,7 +123,7 @@ def first_boot(disk):
         text = said(q, start, 'trace tail 40', 'WM-FALTA')
         shown = lines_of(text, 'sot_trace: #').split('\n')
         numbers = [int(l.split('#')[1].split()[0]) for l in shown if '#' in l]
-        check('`trace tail` muestra los registros numerados desde 1, sin saltos', numbers and numbers == list(range(1, len(numbers) + 1)), numbers)
+        check('`trace tail` muestra los ultimos registros, numerados sin saltos', numbers and numbers == list(range(numbers[0], numbers[0] + len(numbers))), numbers)
         for source, kind in (('gate', 'ACEPTA'), ('gate', 'RECHAZA'), ('shadow', 'TIPO-I'), ('gate', 'ATENUA'), ('gate', 'SENUELO'), ('gate', 'PERFIL'),
                              ('orch', 'SLOT-ARRANCA'), ('z_core', 'WM-FALTA')):
             check('  hay un registro %s de %s' % (kind, source), any(' %s %s' % (source, kind) in l for l in shown), shown[-3:])
@@ -147,7 +147,8 @@ def first_boot(disk):
         bad, facts = bundle.judge(records, seal, public)
         check('el paquete vale: firma de sotfs, cantidad y cadena de punta a punta', not bad and facts['encadenados'] == len(records), bad)
         check('tiene lo que se vio en `trace tail`, en el mismo orden, y todos del montaje 1',
-              [r['seq'] for r in records] == numbers[:len(records)] and {r['montaje'] for r in records} == {1}, [r['seq'] for r in records])
+              [r['seq'] for r in records][-len(numbers):] == numbers and records[0]['seq'] == 1 and {r['montaje'] for r in records} == {1},
+              [r['seq'] for r in records])
         seen = events(records)
         check('y de las cuatro fuentes', {s for s, _, _ in seen} == {'gate', 'shadow', 'z_core', 'orch'}, seen)
         check('el diferencial de Shadow Twin, el señuelo, el reinicio del slot y la falta de z_wm estan, cada uno con su slot',
@@ -161,7 +162,11 @@ def first_boot(disk):
         run = subprocess.run([sys.executable, TOOL, '--key', KEY, '--jsonl', clean, f.name], capture_output=True, text=True)
         check('tools/verify_forensic_bundle.py lo da por bueno, leyendo el serie tal cual', run.returncode == 0 and 'vale' in run.stdout, run.stdout + run.stderr)
         rows = [json.loads(l) for l in open(clean, encoding='utf-8')]
-        check('y deja el paquete limpio: un objeto JSON por renglon y la firma al final', len(rows) == len(records) + 1 and 'firma' in rows[-1], len(rows))
+        payloads = seal[bundle.PAYLOADS]
+        check('y deja el paquete limpio: un objeto JSON por renglon (registros, cargas) y la firma al final',
+              len(rows) == len(records) + len(payloads) + 1 and 'firma' in rows[-1] and bundle.PAYLOADS not in rows[-1], len(rows))
+        check('el pedido que recibio un señuelo esta guardado entero, enlazado con su registro',
+              len(payloads) == 1 and payloads[0]['bytes'] == BAD_PROTO and payloads[0]['slot'] == 0 and facts['cargas_con_registro'] == 1, payloads)
         os.unlink(f.name)
         os.unlink(clean)
 

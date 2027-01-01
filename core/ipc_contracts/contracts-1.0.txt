@@ -71,8 +71,30 @@ evidence.h struct sot_mrepro_t .reply_len at 28
 evidence.h struct sot_mrepro_t .reply_len size 4
 evidence.h struct sot_mrepro_t .grammar_hash at 32
 evidence.h struct sot_mrepro_t .grammar_hash size 32
+evidence.h struct sot_payload_t size 32
+evidence.h struct sot_payload_t .magic at 0
+evidence.h struct sot_payload_t .magic size 4
+evidence.h struct sot_payload_t .slot at 4
+evidence.h struct sot_payload_t .slot size 1
+evidence.h struct sot_payload_t .kind at 5
+evidence.h struct sot_payload_t .kind size 1
+evidence.h struct sot_payload_t .conn at 6
+evidence.h struct sot_payload_t .conn size 2
+evidence.h struct sot_payload_t .status at 8
+evidence.h struct sot_payload_t .status size 2
+evidence.h struct sot_payload_t ._rsvd at 10
+evidence.h struct sot_payload_t ._rsvd size 2
+evidence.h struct sot_payload_t .len at 12
+evidence.h struct sot_payload_t .len size 4
+evidence.h struct sot_payload_t .mount at 16
+evidence.h struct sot_payload_t .mount size 4
+evidence.h struct sot_payload_t ._rsvd2 at 20
+evidence.h struct sot_payload_t ._rsvd2 size 4
+evidence.h struct sot_payload_t .event_seq at 24
+evidence.h struct sot_payload_t .event_seq size 8
 evidence.h const SOT_EVID_EVENT 1
 evidence.h const SOT_EVID_MREPRO 2
+evidence.h const SOT_EVID_PAYLOAD 3
 evidence.h const SOT_TWIN_ACCEPTED 0
 evidence.h const SOT_TWIN_SILENT 255
 evidence.h const SOT_TWIN_TIMEOUT 256
@@ -81,6 +103,8 @@ evidence.h const SOT_MREPRO_MAGIC 827347533
 evidence.h const SOT_MREPRO_INPUT_MAX 260
 evidence.h const SOT_MREPRO_REPLY_MAX 260
 evidence.h const SOT_MREPRO_MAX 584
+evidence.h const SOT_PAYLOAD_MAGIC 827933008
+evidence.h const SOT_PAYLOAD_MAX 292
 export.h struct sot_export_hdr_t size 144
 export.h struct sot_export_hdr_t .magic at 0
 export.h struct sot_export_hdr_t .magic size 8

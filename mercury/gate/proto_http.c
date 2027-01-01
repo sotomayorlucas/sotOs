@@ -156,7 +156,19 @@ static proto_answer_t http_decoy_rejected(const void *decoys, const uint8_t *msg
     (void)msg;
     (void)len;
     (void)err_at;
-    return answered(http_decoy_reject(decoys, (uint16_t)status, out, cap), out_len, PROTO_ANSWER_SILENCE);
+    bool closes = false;
+    size_t n = http_decoy_reject(decoys, (uint16_t)status, &closes, out, cap);
+    *out_len = n;
+    if (n == 0) return PROTO_ANSWER_SILENCE;
+    return closes ? PROTO_ANSWER_LAST : PROTO_ANSWER_MESSAGE;
+}
+
+/* A bytes que no se pudieron delimitar (no entran en un mensaje, o sus cabeceras no terminan), lo
+ * que contesta un servidor antes de cortar: que el pedido es demasiado grande. */
+static proto_answer_t http_decoy_unframed(const void *decoys, uint8_t *out, size_t cap, size_t *out_len)
+{
+    *out_len = http_decoy_too_large(decoys, out, cap);
+    return *out_len ? PROTO_ANSWER_LAST : PROTO_ANSWER_NONE;
 }
 
 static const char *http_decoys_name(const void *decoys)
@@ -171,6 +183,7 @@ const gate_proto_t proto_http = {
     .length_offset = 0,                         /* no hay un campo fijo: el largo está en una cabecera */
     .skips_unanswered = false,
     .reject_answers_unchecked = false,
+    .answers_in_order = true,
     .machine = &one_at_a_time,
     .frame = http_frame_size,
     .request = http_request,
@@ -180,4 +193,5 @@ const gate_proto_t proto_http = {
     .decoy_attenuated = http_decoy_attenuated,
     .decoy_rejected = http_decoy_rejected,
     .decoys_name = http_decoys_name,
+    .decoy_unframed = http_decoy_unframed,
 };

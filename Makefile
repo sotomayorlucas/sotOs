@@ -69,7 +69,7 @@ LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --en
 IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf z_core.elf z_wm.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
-          lucas_slot3.elf twin_slot3.elf \
+          lucas_slot3.elf twin_slot3.elf lucas_slot5.elf \
           sot_launcher.elf mercury_ui.elf \
           virtio_blk_drv.elf sotfs.elf shadow_tick.elf sot_trace.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
@@ -259,7 +259,7 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 shadow_twin0 shadow_twin2 shadow_twin3 \
+LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 gate_slot5 shadow_twin0 shadow_twin2 shadow_twin3 \
             images sotfs
 KEYS_DIR ?= keys
 # El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
@@ -284,7 +284,7 @@ RESP_OBJ := $(O)/mercury/resp/resp_wire.o
 GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables) \
             $(DNP3_OBJ) $(RESP_OBJ)
 # HTTP/1.1 estricto (v1.3): la etapa de las líneas y las cabeceras, escrita a mano, sus señuelos y su
-# descriptor. Se enlazan en el gate para que se compilen con sus reglas; todavía ningún slot los usa.
+# descriptor. Los usa la fila del slot 5 en la tabla de gate.c.
 HTTP_OBJ := $(O)/mercury/http/http_wire.o
 GATE_OBJ += $(patsubst %,$(O)/mercury/gate/%.o,proto_http http_decoy http_decoy_tables) $(HTTP_OBJ)
 $(O)/mercury/%.o: CFLAGS += -Imercury/http
@@ -488,6 +488,19 @@ IMAGE_OBJ := $(O)/core/image/image_intake.o
 $(IMAGE_OBJ): CFLAGS += -Imercury/capsules
 $(B)/lucas_slot3.elf: $(O)/execution/lucas/lucas_slot3.o $(IMAGE_OBJ)
 $(B)/twin_slot3.elf: $(O)/execution/lucas/lucas_twin3.o
+# El slot 5 (v1.3): lo mismo con el servidor HTTP de notas y el contrato HTTP. Sin ventana y sin gemelo.
+LUCAS_HTTP := -DSLOT_CONTRACT_HEADER='"http_request.h"' -DSLOT_CONTRACT_HASH=HTTP_REQUEST_V1_GRAMMAR_HASH \
+              -DSLOT_LABEL='"slot5"' -DSLOT_GUEST_NAME='"http_server"' -DSLOT_GUEST_SIZE=L_SLOT5_GUEST_SIZE
+$(O)/execution/lucas/guest_image_http.o: execution/lucas/guest_image.S $(B)/guest/http_server.elf
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/http_server.elf"' -c -o $@ $<
+$(O)/execution/lucas/lucas_slot5.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_HTTP) -DSLOT_NODE_NAME='"sotos/slot/5"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_LINK_PK_HEADER='"gate_slot5_pk.h"' -c -o $@ $<
+$(B)/lucas_slot5.elf: $(O)/execution/lucas/lucas_slot5.o $(O)/execution/lucas/guest_image_http.o $(LUCAS_COMMON) \
+                      $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
@@ -668,7 +681,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:58080-:8080 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
@@ -692,15 +705,16 @@ $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/
 $(B)/gen/dnp3_test_frames.h: tests/dnp3_test_frames.py tests/dnp3_frames.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tests/dnp3_test_frames.py --c > $@
-GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables) \
-            mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c
-$(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h mercury/resp/*.h) \
+GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables \
+                                            proto_http http_decoy http_decoy_tables) \
+            mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c mercury/http/http_wire.c
+$(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h mercury/resp/*.h mercury/http/*.h) \
                      $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) $(B)/gen/dnp3_test_frames.h \
                      $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
                      system/include/layout.h $(BOARD_SRC)/board_layout.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include -I$(BOARD_SRC) \
-	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -Imercury/resp -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -Imercury/resp -Imercury/http -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
 # El motor de las máquinas de sesión, con una de juguete.
 $(B)/host/session_test: tests/host/session_test.c mercury/gate/session.c mercury/gate/session.h
 	@mkdir -p $(dir $@)

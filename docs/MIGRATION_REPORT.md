@@ -229,8 +229,8 @@ Hoy, nada. sotFS dejó esta lista en v0.3 (ver 7.6) y dAVE en v0.9: se escribió
 de nuevo, mucho más chico que el daVE del sotOs anterior, que no se migró
 (`execution/dave/README.md`).
 
-Las dos tablas de abajo se pusieron al día en v1.2. El detalle de cada versión
-está en su entrada, de 7.4 a 7.15.
+Las dos tablas de abajo se pusieron al día en v1.3. El detalle de cada versión
+está en su entrada, de 7.4 a 7.16.
 
 ### 7.2 Incompleto
 
@@ -238,17 +238,18 @@ está en su entrada, de 7.4 a 7.15.
 |---|---|
 | sotHyper | introspección, varios puertos y contratos, egreso gobernado, un reloj propio, endurecer la emulación de dispositivos, Shadow Twin para una nanoVM, varios vCPU, y un reinicio que sea confiable con conexiones entrando (hoy no lo es). Desde v0.2 es el slot 1 del escritorio (red por Split-TCP, consola virtio, control desde `sotsh`, ventanas por `wayland_bridge`); límites en `execution/sothyper/README.md` |
 | LucAs | todo salvo 17 llamadas de un proceso de un hilo, en aarch64 y, desde v0.5, en riscv64; el problema de x7 (P-01) no está resuelto en aarch64 y en riscv64 tiene otra forma. El slot gráfico de v0.2 (9 llamadas más) se retiró |
-| `mercury_gate` | gobierna cinco slots (tres en RISC-V) y tres protocolos: Modbus/TCP, DNP3 desde v0.4 y RESP desde v0.8, cada slot con su contrato, su clave, su cupo de conexiones y su tabla de señuelos; desde v0.8 con estado de sesión acotado. Faltan: plazos (no tiene reloj), cargar los contratos desde el disco, y un perfil por slot (hoy es uno para toda la frontera) |
+| `mercury_gate` | gobierna seis slots (cuatro en RISC-V) y cuatro protocolos: Modbus/TCP, DNP3 desde v0.4, RESP desde v0.8 y HTTP/1.1 desde v1.3 (un subconjunto estricto, de mensajes de hasta 292 bytes), cada slot con su contrato, su clave, su cupo de conexiones y su tabla de señuelos; desde v0.8 con estado de sesión acotado. Faltan: plazos (no tiene reloj), cargar los contratos desde el disco, y un perfil por slot (hoy es uno para toda la frontera) |
 | `wayland_bridge` | corre sobre sotHyper desde v0.2; desde v0.9 con dos programas de Alpine sin modificar (`havoc` y `swayimg`), hasta tres clientes por nanoVM. Falta lo que pide un toolkit (GTK, Qt, SDL) y un transporte de píxeles que rinda (`userland/wayland_bridge/README.md`) |
-| Shadow Twin | audita los slots 0, 2 y 3, con un gemelo cada uno; no el 1 ni el 4. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
+| Shadow Twin | audita los slots 0, 2 y 3, con un gemelo cada uno; no el 1, el 4 ni el 5. Desde v0.3 tiene watchdog y `.mrepro` persistidos. Faltan: minimización, comparar respuestas, proyección de la dirección en lecturas, y un cuelgue real del gemelo con qué probar el watchdog (hoy se provoca con un gancho) |
 | Cápsulas | firmadas con Ed25519 desde v0.1.1, una clave y una secuencia por enlace (uno por slot). Faltan rotación y custodia de claves; las de desarrollo son públicas |
 | Compositor | puntero, varias ventanas por cliente, foco por clic, apilado y mover: hechos en v0.2. Desde v1.1 es Z Server: `z_core` compone y `z_wm` decide, y se puede reiniciar con el escritorio en uso. Faltan redimensionar con el puntero, popups, subsuperficies, `wl_output` y mouse relativo |
 | Anillos | de un solo escritor desde v0.1.1. Falta modelarlos bajo memoria débil |
 | Teclado | solo distribución US, sin Caps Lock |
-| Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos. Desde v1.1, captura de pantalla señuelo; desde v1.2, dos slots marcados como señuelo con huella de red, demora y excepciones del equipo que aparentan (7.15). Nada de personas con estado, red sintética ni señuelos de sotOs, y una sola dirección IP |
+| Perfil deception | desde v0.3, tablas de señuelos por slot (lecturas con valores estables, eco de escrituras, excepción según el motivo del rechazo), sin estado entre pedidos. Desde v1.1, captura de pantalla señuelo; desde v1.2, dos slots marcados como señuelo con huella de red, demora y excepciones del equipo que aparentan (7.15). Nada de personas con estado, red sintética ni señuelos de sotOs, y una sola dirección IP. Desde v1.3 cada señuelo tiene su dirección IP, hay páginas señuelo de HTTP y se guarda entero lo que manda quien recibe un señuelo (7.16) |
 | Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64. Desde v0.6 la bitácora guarda solo los eventos y los `.mrepro` y los blobs viven en sotDB, dentro de `sotfs`: transaccional y con un SHA-256 por página. Desde v0.9 los programas de los slots 3 y 4 se cargan desde ahí, firmados, y la evidencia sale firmada y numerada. Faltan: un ancla contra un disco vuelto atrás (el contador sirve solo si alguien afuera vio un paquete anterior), un `barrier` que el medio cumpla, recuperar espacio (7.6 y 7.9) |
 | Portabilidad | desde v0.5, dos placas de QEMU: `qemu_virt_aarch64` y `qemu_virt_riscv64` (rv64gc), esta sin sotHyper. Ningún hardware real (7.8) |
-| CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub; desde v0.3 cancela la corrida anterior de la misma rama |
+| CI | `.github/workflows/ci.yml` corre en GitHub desde que se subieron las ramas v0.6 a v1.2. El mismo commit a veces pasa y a veces no: las pruebas de QEMU esperan tiempos fijos y los corredores son lentos. Desde v1.3 el CI alarga esas esperas (`SOTOS_SLOW`); falta ver si alcanza |
+| sotTrace | desde v1.3: un registro único, encadenado, en sotDB, con exportación firmada. Faltan rotación o cupo (la zona se puede llenar), una hora, que el verificador lleve memoria para avisar de un disco vuelto atrás, y verificación acotada de su lógica |
 | Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/zserver/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/zserver/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` (salvo las cabeceras nuevas de v0.3). En v0.3 se reescribió con el estilo la tabla de conexiones de `drivers/net_stack/net_stack.c`; `core/sotfs/` y lo nuevo de `mercury/gate/` lo cumplen |
 
 ### 7.3 Marcas `TODO(clementina)` en el árbol
@@ -1033,11 +1034,88 @@ milisegundo de error. Por eso la prueba la mide así.
 versión medía la demora con el programa del slot atrás y reintentaba hasta que
 diera bien. Un defecto plantado (respuestas sin demora) pasó sin que lo viera.
 
+### 7.16 v1.3.0: sotTrace, una dirección por señuelo y HTTP/1.1
+
+**Qué cambió.**
+
+| Antes (v1.2.0) | Ahora |
+|---|---|
+| cada PD contaba lo suyo en su página de eventos; lo del escritorio y lo del operador no quedaba en ninguna | `sot_trace` junta las cuatro en un registro numerado y encadenado, que `sotfs` guarda en sotDB y exporta firmado |
+| todos los slots en `10.0.2.15` | los señuelos, cada uno en la suya: el slot 3 en `10.0.2.16` y el 4 en `10.0.2.17` |
+| tres protocolos | cuatro: HTTP/1.1 estricto, en el slot 5 (`:8080`), en las dos arquitecturas |
+| de un señuelo quedaban los primeros 32 bytes del pedido | queda el pedido entero, en sotDB y en el paquete firmado |
+| los defectos de `net_stack.c` se plantaron a mano | `make test-mutants` |
+| 35 PDs (32 en RISC-V), 5 slots | 39 (36), 6 slots |
+| `check_sdf.py`: 22 invariantes; 96, 74 y 12 defectos plantados | 23; 112, 90 y 12 |
+
+**Qué no cambió.** Ningún valor congelado de los contratos de 1.0: `contracts-1.0.txt`
+solo ganó renglones (los de `sot/trace.h`, la carga de un señuelo y un código
+de control). El formato en disco de sotDB es el mismo; hay claves nuevas
+(`trace/`, `payload/` y sus dos contadores). LucAs sigue en 17 llamadas y dAVE
+en 20 funciones. El código de la frontera no cambió por sotTrace: sí por HTTP,
+y está dicho abajo.
+
+**Decisiones que conviene conocer.**
+
+- *sotTrace lee, no recibe.* El pedido hablaba de anillos desde cada fuente.
+  Las fuentes ya tenían su página de eventos, con un solo escritor. `sot_trace`
+  las mapea en solo lectura y lo despierta un tic: así la frontera no tiene un
+  canal más, no espera a nadie y no cambió una línea. El costo es que entre dos
+  lecturas una fuente puede pisar eventos; cuando pasa, queda dicho.
+- *El número vuelve a 1 en cada arranque.* `sot_trace` no tiene disco ni
+  memoria entre arranques. Lo que ordena entre arranques es el número de montaje
+  que pone `sotfs` y la posición en sotDB. El montaje no entra en la cadena: lo
+  pone otro PD, después.
+- *El slot HTTP es nuevo (el 5), y de producción.* No se cambió el protocolo de
+  ningún slot que ya existía: toda la batería anterior sigue igual.
+- *El límite de 292 bytes se quedó.* Es lo que entra en una cápsula. Agrandarlo
+  toca el formato de las cápsulas, que está congelado. HTTP con ese límite
+  sirve para clientes de máquina, no para un navegador, y está dicho.
+- *La respuesta a un `HEAD` va sin `Content-Length`.* Más estricto que la
+  norma. Así "qué forma tiene la respuesta" depende del pedido y lo puede decir
+  una tabla de sesión de cuatro renglones.
+- *Tres cambios en `gate.c`, los tres para cualquier protocolo.* (1) Si el
+  protocolo no numera sus respuestas y el slot debe una, el gate no contesta
+  nada por su cuenta: corta. Vale para HTTP y para RESP. (2) Un señuelo puede
+  ser "lo último": el gate lo manda y cierra. (3) Un protocolo puede contestar
+  algo antes de cortar lo que no se pudo delimitar. Ninguno es un
+  `if (protocolo == ...)`: son dos campos y un valor del descriptor.
+- *La carga de un señuelo se guarda para los cuatro protocolos*, no solo para
+  HTTP. Va por el anillo de evidencia que ya existía, como una tercera clase.
+- *Cada señuelo es una interfaz más de lwIP sobre la misma placa.* El TTL del
+  perfil se pone a la salida, a todo lo que sale con esa dirección, y ya no
+  conexión por conexión.
+
+**Defectos propios que aparecieron.**
+
+- *Nadie limitaba quién lee la página de eventos de la frontera.* Un defecto
+  plantado nuevo (un slot que la mapea en solo lectura) no lo detectó ninguna de
+  las 22 invariantes: como la página es del gate, el camino "pasaba por el
+  gate". Ahí están los primeros bytes de lo que manda cada cliente de cada
+  slot. En el SDF real nadie de más la mapeaba; lo que faltaba era la
+  comprobación. La invariante I23 ahora fija la lista de lectores de cada
+  página de eventos.
+- *En RESP, el gate podía contestar fuera de orden.* Con un pedido sin
+  contestar, una negativa o un señuelo a un segundo pedido salía enseguida, y
+  el cliente se lo asignaba al primero. Apareció al pensar HTTP. Es el cambio
+  (1) de arriba.
+- *`trace tail` cortaba por el lado equivocado.* Si los renglones pedidos no
+  entraban en la respuesta, quedaban afuera los más nuevos. Ahora, los más
+  viejos.
+- *El cambio de perfil figuraba como del slot 0.* Su evento trae un número en
+  el campo del slot; no es de ningún slot.
+- *El verificador no sabía que el kernel también escribe en el serie.* En
+  RISC-V el kernel de depuración deja avisos en medio de un renglón. Con eso, 9
+  de 263 renglones de un paquete llegaban rotos y el paquete se daba por malo.
+- *En las pruebas:* el puerto 8080 era "el puerto que no tiene slot" en dos
+  casos de `gate_test`, y el servidor de notas atiende de a un cliente, así que
+  preguntarle por otra conexión con una abierta no contesta.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.2.0 (las dos) el 2026-12-31. No hay
+  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.3.0 (las dos) el 2026-12-31. No hay
   hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan

@@ -99,7 +99,14 @@ ventanas, que no ve un píxel), más `z_tick`, el tic del watchdog de `z_wm`: es
 Z Server, en la sección 3.15. Donde este documento dice "el compositor" en
 versiones anteriores, hoy es `z_core`.
 
-35 PDs y una máquina virtual. De terceros y sin modificar: `timer_driver`,
+Desde v1.3 hay cuatro PDs más, que tampoco están en el dibujo. **Slot 5**,
+`lucas_slot_5` + `sotbox_5`: un servidor HTTP/1.1 sobre LucAs (por `:8080`,
+sección 3.18), sin ventana ni gemelo, en las dos arquitecturas. Y **sotTrace**
+(sección 3.17): `sot_trace`, que lee en solo lectura las páginas de eventos de
+`mercury_gate`, `mercury_shadow`, `z_core` y `sotsh_orch` y le manda un registro
+único a `sotfs`, y `trace_tick`, el tic que lo despierta.
+
+39 PDs y una máquina virtual (36 y ninguna en RISC-V). De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
@@ -115,7 +122,7 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Uno es hijo de `lucas_slot_0`, la otra es la VM de `sothyper_vmm_0`; su
    única memoria es la propia y no tienen canales.
 2. **Entre `net_stack` y un slot no hay flecha.** Solo se llega pasando por
-   `mercury_gate`. Vale para los cinco slots y para lo que tienen adentro.
+   `mercury_gate`. Vale para los seis slots y para lo que tienen adentro.
 3. **Entre dos slots no hay flecha.** Ningún par comparte una región ni un
    canal. Lo único que tienen en común son los tres PDs que los gobiernan o
    los muestran: `mercury_gate`, `sotsh_orch` y el compositor.
@@ -126,10 +133,12 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Por la misma razón Shadow Twin tampoco lo usa: su watchdog cuenta los ticks
    de `shadow_tick`, un PD sin dispositivo ni memoria compartida cuyo período
    de planificación hace de reloj (sección 3.6).
-6. **Al disco solo llega `sotfs`, y a `sotfs` solo llegan tres PDs.**
+6. **Al disco solo llega `sotfs`, y a `sotfs` solo llegan cuatro PDs.**
    `virtio_blk_drv` no tiene más vecino que `sotfs`. `sotfs` habla con el
    driver, con `mercury_gate` (que le manda evidencia por un anillo que solo el
-   gate escribe) y con `sotsh_orch` (que le pregunta). Ningún slot, ni su
+   gate escribe), con `sotsh_orch` (que le pregunta) y, desde v1.3, con
+   `sot_trace` (que le manda sus registros por otro anillo que solo él
+   escribe). Ningún slot, ni su
    invitado, ni el gemelo, ni la red, ni el escritorio, ni `mercury_shadow`
    tienen camino al disco que no pase por uno de esos. Desde v0.6 `sotfs`
    aloja además el motor de sotDB (sección 3.8): el grafo no cambió, y como
@@ -141,8 +150,8 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    gemelo "recibe de la red" es una copia que le arma Shadow Twin.
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
-las comprueba sobre el SDF en cada corrida (invariantes I1 a I20), junto con
-60 defectos plantados que tiene que detectar.
+las comprueba sobre el SDF en cada corrida (hoy son 23 invariantes, I1 a I23),
+junto con 112 defectos plantados que tiene que detectar (90 en RISC-V).
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
@@ -164,6 +173,12 @@ TCP que se le enruta ([layout.h](../system/include/layout.h)) y, desde v0.4,
 | Sesión (v0.8) | cada mensaje solo | cada mensaje solo | seleccionar antes de operar | de a un pedido, y respuesta de su clase |
 | En deception aparenta | un controlador de bombeo | un medidor de energía | la celda de un alimentador de una subestación | el caché de sesiones de una aplicación web |
 | Clase (v1.2, sección 3.16) | producción | producción | producción | señuelo: por la red se muestra como un servidor Linux |
+
+La tabla muestra cuatro. Hay dos filas más, con el mismo molde: el **slot 4**
+(un programa de Windows sobre dAVE, Modbus/TCP por `:5030`, solo en aarch64,
+señuelo con perfil `plc`; sección 3.12) y, desde v1.3, el **slot 5** (un
+servidor HTTP/1.1 sobre LucAs, por `:8080`, de producción; sección 3.18).
+Ninguno de los dos tiene ventana ni gemelo.
 
 La conexión se enruta una sola vez, al abrirse, por el puerto local que informa
 `net_stack`. Ese dato viene del lado no confiable, y no importa: lo peor que
@@ -751,7 +766,7 @@ pone el número de montaje, que es lo que ordena entre arranques. En `sotsh`:
 sot_trace: #7 gate RECHAZA slot=0 c1 st=3 12b 000100000006010300000002 9c41d07e2b1a
 sot_trace: #8 shadow TIPO-I slot=0 ...
 > trace slot 3          solo lo que pasó en el slot 3
-> trace status          cuántos registros van, y por fuente cuántos eventos leyó y cuántos se perdieron
+> trace status          cuántos van, y de cada fuente cuántos leyó y perdió
 > trace export          el paquete forense, por el puerto serie
 ```
 
@@ -772,8 +787,94 @@ código con el sistema: el formato está escrito de nuevo ahí.
 
 Para verlo andar con un solo comando: `python3 tests/trace_qemu.py`. Arranca el
 sistema, provoca un evento de cada clase, exporta, verifica, falsifica el
-paquete de cinco maneras y comprueba que ninguna pasa, y arranca de nuevo con el
+paquete de siete maneras y comprueba que ninguna pasa, y arranca de nuevo con el
 mismo disco. Lo que sotTrace **no** prueba está en la sección 6.
+
+**3.18 Un protocolo de texto: HTTP/1.1 estricto por el puerto 8080** (v1.3,
+[http_wire.h](../mercury/http/http_wire.h),
+[proto_http.c](../mercury/gate/proto_http.c)). El cuarto protocolo de la
+frontera, y el primero que es texto con cabeceras. El slot 5 corre un servidor
+de notas ([execution/lucas/guest/http/](../execution/lucas/guest/http/README.md))
+que lee HTTP como lo lee cualquier servidor: con tolerancia.
+
+El problema que hay que entender es uno solo, y tiene nombre: *contrabando de
+pedidos* (request smuggling). Un pedido HTTP puede decir dónde termina de dos
+maneras (`Content-Length` y `Transfer-Encoding`), y puede decirlo mal, dos veces
+o a medias. Si el programa de adelante y el de atrás leen distinto un mismo
+mensaje, no coinciden en dónde empieza el pedido siguiente, y alguien puede
+esconder un pedido adentro de otro. La defensa de Mercury no es adivinar cómo
+lee el de atrás. Es esta: **si un mensaje se puede leer de dos maneras, no
+pasa**.
+
+Como en DNP3 y en RESP, el veredicto tiene dos etapas:
+
+```
+ bytes ──► http_wire.c (a mano) ──► registro ──► http_request.comic (generado) ──► cápsula ──► slot 5
+           líneas, cabeceras,       método |       qué métodos, qué largo de
+           largo del cuerpo         destino |      destino, cuántas cabeceras,
+                                    cabeceras |    qué cuerpo
+                                    cuerpo
+```
+
+La etapa a mano existe porque comic reconoce formatos binarios y no sabe partir
+líneas ni leer un número en ASCII. Lo que exige, todo junto:
+
+| Regla | Qué deja afuera |
+|---|---|
+| Un mensaje entero mide a lo sumo 292 bytes | lo que no entra en una cápsula |
+| Toda línea termina en CR LF | el LF solo, que muchos servidores aceptan |
+| La línea inicial es `MÉTODO destino HTTP/1.1`, con un espacio entre partes | HTTP/1.0, los espacios de más, el destino absoluto |
+| Una cabecera es `Nombre: valor`, con el nombre pegado a los dos puntos y sin líneas plegadas | `Content-Length : 4` y la cabecera que sigue en otro renglón |
+| `Host` va una vez y no vacía | el pedido sin `Host`, o con dos |
+| Ningún `Transfer-Encoding` | los cuerpos por partes; junto con `Content-Length` se rechaza con su propio motivo |
+| `Content-Length` va a lo sumo una vez, sin signo ni ceros adelante, y el cuerpo mide exactamente eso | dos largos, `+4`, `04`, y el cuerpo que sobra o falta |
+
+Después el contrato generado decide qué pedidos se admiten: seis métodos (`GET`
+y `HEAD` leen; `POST`, `PUT`, `DELETE` y `PATCH` escriben), un destino de hasta
+96 bytes, de 1 a 8 cabeceras, un cuerpo de hasta 200 bytes y ninguno en `GET`
+ni en `HEAD`. Lo que sale del slot pasa por lo mismo, con
+`http_response.comic`.
+
+**La sesión.** HTTP no numera: la respuesta es la del pedido más viejo. La
+máquina de la conexión ([session.h](../mercury/gate/session.h)) admite de a un
+pedido, y exige que la respuesta tenga la forma que le toca: la de un `HEAD` no
+trae `Content-Length` ni cuerpo, y toda otra trae `Content-Length`. De ahí sale
+una regla que v1.3 le agrega a la frontera para los protocolos que no numeran
+(HTTP y también RESP): **mientras el slot deba una respuesta, el gate no
+contesta nada por su cuenta**. Si contestara una negativa o un señuelo a un
+segundo pedido, llegaría antes que la respuesta del primero y el cliente se la
+asignaría al pedido equivocado. En ese caso no contesta: corta.
+
+**Atenuación, en vivo.** `mercury attenuate slot5 ro` vale desde el mensaje
+siguiente, también en una conexión ya abierta. De los seis métodos pasan dos. A
+los otros cuatro los contesta el gate con lo que diría un servidor que no los
+admite, `405` y `Allow: GET, HEAD`, y la conexión sigue. La clase sale del
+método y nada más: un `GET` que en la aplicación tenga efectos pasa como
+lectura (sección 6).
+
+**Deception.** Con la frontera en deception y el slot cerrado
+(`mercury attenuate slot5 none`), contesta el gate, desde una tabla
+([http_decoy_tables.c](../mercury/gate/http_decoy_tables.c)): `/login` muestra
+un formulario, `/admin` pide credenciales, `/api/v1/status` devuelve un estado
+en JSON, y lo demás no existe. A un pedido mal formado contesta `400` y cierra;
+a uno que no entra en el límite, `431` y cierra. Todo señuelo pasa por el
+contrato de salida antes de mandarse, como cualquier respuesta.
+
+Lo nuevo es qué queda de eso. El evento de un señuelo lleva los primeros 32
+bytes del mensaje, y de alguien que prueba contraseñas interesa el mensaje
+entero. Desde v1.3 el gate le manda a `sotfs`, junto con el evento, **la carga
+completa** de todo mensaje que recibió un señuelo (`SOT_EVID_PAYLOAD`,
+[sot/evidence.h](../core/ipc_contracts/include/sot/evidence.h)), con el número
+de su evento. `sotfs` la guarda en sotDB y `trace export` la saca en el paquete
+forense, cubierta por la misma firma. El verificador de afuera comprueba que
+cada carga sea la de su registro de sotTrace: mismo slot, mismo largo, mismos
+primeros bytes. Vale para los cuatro protocolos, no solo para HTTP.
+
+Para verlo andar: `python3 tests/http_qemu.py`. Habla con el slot 5 por la red,
+con bytes armados a mano, y comprueba por afuera (qué se contesta, cuándo se
+corta) y por adentro (la nota que guarda el servidor no cambió; cada rechazo
+quedó en sotTrace con su motivo; la contraseña que "probó el atacante" está
+entera en el paquete firmado).
 
 ## 4. El escritorio
 
@@ -1148,16 +1249,18 @@ Primero el resumen, y después el detalle de cada renglón.
 |---|---|---|---|
 | Kernel seL4 | existe para otras configuraciones; **no para las dos que usamos** (abajo) | | |
 | Microkit, sDDF, libvmm, lwIP | no | no | las nuestras, de punta a punta |
-| Topología (SDF) | no | no | `check_sdf.py`: 22 invariantes sobre el mismo archivo que usa Microkit, con 96 defectos plantados en aarch64 y 74 en RISC-V |
+| Topología (SDF) | no | no | `check_sdf.py`: 23 invariantes sobre el mismo archivo que usa Microkit, con 112 defectos plantados en aarch64 y 90 en RISC-V |
 | Etapa de enlace de DNP3 | no | **CBMC**: toda trama que el formato admite, en sus 251 largos y con cualquier contenido | corpus de 474 tramas contra un modelo; fuzzing igual en tres arquitecturas |
 | Lector de RESP | no | **CBMC**: todo mensaje de hasta 20 bytes | 6.167 mensajes contra un modelo |
 | Máquinas de sesión (DNP3 y RESP) | no | **CBMC**: toda secuencia de 6 mensajes | `session_test`, `gate_test`, QEMU |
+| Etapa de líneas y cabeceras de HTTP, y su máquina de sesión (v1.3) | no | no | 7.792 mensajes contra un modelo independiente; 31 defectos plantados; `gate_test`; por la red en QEMU |
 | Reconocedores generados por comic | no | no en este árbol | dos front-ends, intérprete y nativo iguales; ver P-02 |
 | Anillos (`sot/ring.h`) | no | **CBMC**: con el otro extremo hostil, en anillos de hasta 32 bytes (el sistema usa de 4 a 28 KiB); sin el orden de memoria | cada extremo con los permisos del SDF; QEMU |
 | Épocas de conexión (`sot/stream.h`) | no | no | `gate_test`, slot hostil en QEMU |
 | Cápsulas (MCP1) | no | **CBMC**: qué se exige para aceptar una, y ningún acceso afuera; la criptografía, abstraída | vectores publicados y negativos |
 | Motor de sotDB | no | **Kani**: 26 propiedades de nodos, páginas de libres y superbloque, cada una con sus cotas; las transacciones, no | disco hostil, cortes en cada operación, modelo, fuzzing |
 | `mercury_gate` (`gate.c`), Shadow Twin | no | no | `gate_test`, slot hostil en QEMU |
+| sotTrace: numerar, encadenar, guardar y exportar (v1.3) | no | no | host (29 comprobaciones y 15 defectos plantados), QEMU, y el paquete verificado fuera del sistema |
 | Z Server: lo que `z_core` acepta de la página de un cliente (`zsurface.c`) | no | **CBMC**: toda página, cambiando en cada lectura, y toda región | host, slot hostil en QEMU |
 | Z Server: la escena de `z_wm`, a qué le pega el puntero y la copia final de píxeles | no | **CBMC**: escenas de hasta 6 superficies, vistas de 4, pantalla de 4x3 | host y QEMU |
 | Z Server: la política (`wm.c`), el reinicio de `z_wm`, captura y portapapeles | no | no | host y QEMU, con `z_wm` muerto y colgado |
@@ -1702,7 +1805,8 @@ Qué vectores de reconocimiento cubre, y solo en los slots señuelo:
 
 Y lo que **no** cubre. Quien mire cualquiera de estas cosas distingue el señuelo:
 
-- *Hay una sola dirección IP para todos los slots.* Un puerto cerrado contesta
+- *Hay una sola dirección IP para todos los slots* (hasta v1.3, que le da una a
+  cada señuelo: ver más abajo). Un puerto cerrado contesta
   con el TTL de la pila (255) y no con el del señuelo, igual que el RST de una
   conexión que la pila no conoce, y los puertos de producción de la misma
   dirección contestan con otra huella. Un equipo real no tiene dos pilas. La
@@ -1739,6 +1843,112 @@ Y lo que **no** cubre. Quien mire cualquiera de estas cosas distingue el señuel
 - *`net_stack` no es de confianza, y esto no lo cambia.* Todo lo de arriba es
   apariencia: si `net_stack` estuviera comprometido la perdería, y nada más. Lo
   que entra al gate es lo mismo que antes.
+
+**Lo que agrega v1.3, y sus límites.** Un registro único de lo que pasó, un
+protocolo de texto y una dirección por señuelo. **Nada de esto está verificado
+formalmente ni con verificación acotada**: son pruebas, de host y en QEMU.
+
+*sotTrace.* Qué prueba un paquete forense que verifica, y qué no:
+
+| Prueba | No prueba |
+|---|---|
+| Que esos registros los firmó `sotfs` con su clave, y que son todos los que dice la firma | Que la clave sea secreta: la de desarrollo es pública (como desde v0.9) |
+| Que ninguno se cambió, se sacó ni se reordenó después de que `sot_trace` lo armó | Que `sot_trace` haya anotado todo lo que pasó, ni que lo que anotó sea cierto |
+| De qué generación y raíz de sotDB salieron | Que esa generación sea la última: un disco vuelto atrás da un paquete válido y más viejo |
+| Cuántos eventos se perdieron, cuando se perdieron | Qué decían |
+
+Con más detalle:
+
+- *Integridad, no completitud.* La cadena empieza en `sot_trace`. Un evento que
+  su fuente no escribió, o que `sot_trace` no leyó, no está, y nada lo delata.
+  Las fuentes no firman: hay que creerle a `sot_trace` qué leyó y de qué página.
+  Las cuatro fuentes ya eran de confianza; `sot_trace` y `sotfs` lo son para lo
+  que diga el registro, y para nada más (no tocan el tráfico).
+- *Se puede perder, y se dice.* `sot_trace` lee cada 100 ms. Cada fuente guarda
+  sus últimos 511 eventos: si escribe más que eso entre dos lecturas, los pisa.
+  Queda un registro `PERDIDOS` con la cantidad. Lo mismo si `sotfs` no da
+  abasto: `sot_trace` deja de leer hasta que haya lugar.
+- *No hay rotación ni cupo.* Cada mensaje aceptado son 112 bytes más en sotDB,
+  y cada señuelo, además, su carga entera. Con tráfico sostenido la zona se
+  llena, y quien ataca puede llenarla a propósito a fuerza de señuelos. Cuando
+  se llena, lo nuevo no se guarda, `sotfs` lo cuenta, y el paquete que se
+  exporte después tiene un salto que el verificador informa como falla.
+- *El orden entre fuentes es el de lectura.* Dentro de una fuente el orden es el
+  real. Entre dos fuentes, dos eventos del mismo tic de 100 ms pueden quedar en
+  el orden contrario al que pasaron.
+- *No hay hora.* El sistema no tiene reloj de pared. Hay número de montaje,
+  número dentro del arranque y posición en sotDB.
+- *La raíz Merkle va firmada, no recalculada.* El verificador no tiene el disco.
+  Sirve para comparar un paquete con otro, o con lo que muestra `fs status`. Y
+  a diferencia de `verify_evidence.py`, este verificador no lleva memoria
+  propia: no avisa de un retroceso.
+- *Sale por el puerto serie de depuración*, que comparten todos los procesos y
+  el kernel. Un renglón puede llegar cortado por el de otro. El verificador
+  vuelve a unir los pedazos cuando puede; cuando no, dice que el paquete no
+  vale. No da por bueno uno malo; puede dar por malo uno bueno.
+- *`trace tail` y `trace slot` muestran poco:* los que entran en una respuesta
+  (unos doce renglones) de los últimos 128 que hay en memoria. Lo demás está en
+  sotDB y sale con `trace export`.
+- *Lo que se guarda es tráfico.* Los primeros 32 bytes de cada mensaje aceptado
+  o rechazado y, de los señuelos, el mensaje entero: en claro, en el disco. En
+  deception, con un slot en solo lectura, eso incluye lo que mande un usuario
+  legítimo que escriba.
+
+*HTTP.* Lo que se afirma es sobre la frontera: **no entrega al slot un mensaje
+que se pueda leer de dos maneras**, y lo comprueban un corpus contra un modelo
+independiente, 31 defectos plantados y la prueba por la red. No hay una prueba
+formal de eso, ni CBMC ni fuzzing de la etapa todavía. Y el subconjunto es
+chico, a propósito:
+
+- *Un mensaje entero mide a lo sumo 292 bytes*, cabeceras y cuerpo. No entra el
+  pedido de un navegador: sirve para clientes de máquina con pocas cabeceras.
+- *Solo HTTP/1.1 en claro.* Sin 1.0, sin HTTP/2, sin TLS, sin `Upgrade`.
+- *Seis métodos.* Sin `OPTIONS` (no hay preflight de CORS), `CONNECT` ni `TRACE`.
+- *El destino no se normaliza ni se decodifica.* Hasta 96 bytes de ASCII
+  visible, en forma de origen. `..`, `//` y `%2e` le llegan al programa del slot
+  tal cual: esa defensa sigue siendo suya.
+- *Ningún `Transfer-Encoding`, en ningún sentido.* Sin respuestas por partes ni
+  por flujo. Tampoco pasan las respuestas 1xx, 204 ni 304.
+- *La respuesta a un `HEAD` tiene que venir sin `Content-Length`.* Es más
+  estricto que la norma, que lo permite. Un servidor que lo mande se queda sin
+  conexión.
+- *De a un pedido por conexión.* Un cliente que encadena pierde la conexión.
+- *Hasta 8 cabeceras*, de nombre hasta 32 bytes y valor hasta 128. Solo se
+  interpretan `Host`, `Content-Length` y `Transfer-Encoding`. Las demás
+  (cookies, `Authorization`, `Range`) pasan sin política, y `Host` no se compara
+  con ninguna lista.
+- *La atenuación es por método.* Un `GET` con efectos en la aplicación pasa
+  como lectura. El cuerpo es opaco: no se mira `Content-Type`.
+- *Los señuelos son una tabla.* Sin estado, sin cookies, sin cabecera `Date`,
+  siempre la misma respuesta. Quien pruebe dos veces ve lo mismo.
+- *El slot 5 no tiene gemelo.* Shadow Twin no lo audita: no hay diferenciales
+  de HTTP.
+- *El servidor de notas atiende de a un cliente.* Es el programa de ejemplo del
+  slot, no la frontera: una conexión abierta que no manda nada deja esperando a
+  las demás, hasta el cupo de cuatro.
+
+*La regla de orden cambia RESP.* Desde v1.3, si llega un pedido mientras el
+slot debe una respuesta, el gate no contesta por su cuenta ni en HTTP ni en
+RESP: corta. En RESP antes contestaba la negativa o el señuelo en ese momento,
+y el cliente se lo asignaba al pedido anterior.
+
+*Una dirección por señuelo.* Cubre lo que v1.2 dejaba a la vista: el RST de un
+puerto cerrado y el eco de un `ping` salen ahora con el TTL del perfil, y el
+puerto de un señuelo no existe en la dirección de producción. Lo que sigue sin
+cubrir:
+
+- *Las tres direcciones tienen la misma MAC.* Quien esté en el mismo segmento y
+  mire ARP ve una placa con tres direcciones. La prueba lo comprueba como
+  límite.
+- *Solo el TTL es del perfil fuera de una conexión.* Las marcas de tiempo, el
+  identificador de IP y las sondas raras los sigue contestando la pila de
+  abajo, igual que en v1.2.
+- *Las direcciones son fijas*, están en `layout.h`. Sin DHCP ni IPv6. Los slots
+  de producción (0, 1, 2 y 5) comparten una.
+
+*Los defectos plantados de `net_stack.c`* corren solos con `make test-mutants`:
+nueve, cada uno con su imagen y su arranque. Tardan unos diez minutos y por eso
+no son parte de `make test`. En RISC-V cuatro se omiten (necesitan el slot 4).
 
 ## 7. Niveles de ejecución
 

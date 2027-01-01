@@ -30,13 +30,14 @@
     mr_blk_*        DMA del disco (dirección física fija); mr_blkq_* colas de sDDF del disco
     Canales del compositor: 10..19 clientes de operador, 20..29 sotBoxes.
 
-  Slots. mercury_gate gobierna tres, cada uno con su par de anillos, su canal, su clave
+  Slots. mercury_gate gobierna seis, cada uno con su par de anillos, su canal, su clave
   de firma, su puerto TCP (include/layout.h) y su protocolo (la tabla de gate.c):
     slot 0  lucas_slot_0 + sotbox_0            un proceso Linux sobre LucAs      :502    Modbus/TCP
     slot 1  sothyper_vmm_0 + sotbox_nanovm_0   un Linux entero en una nanoVM     :5020   Modbus/TCP
     slot 2  lucas_slot_2 + sotbox_2            un proceso Linux sobre LucAs      :20000  DNP3
     slot 3  lucas_slot_3 + sotbox_3            un proceso Linux sobre LucAs      :6379   RESP (sin ventana)
     slot 4  dave_slot_4 + sotbox_4             un programa de Windows sobre dAVE :5030   Modbus/TCP (sin ventana)
+    slot 5  lucas_slot_5 + sotbox_5            un proceso Linux sobre LucAs      :8080   HTTP/1.1 (sin ventana; v1.3)
   No comparten ninguna región ni canal entre sí: todo camino de uno a otro pasa por
   mercury_gate, por sotsh_orch o por el compositor (check_sdf.py, I10). Ninguno, ni su
   invitado, comparte nada con el pipeline de red (incluido el reloj), con el teclado,
@@ -241,6 +242,17 @@
   <memory_region name="mr_fs_gate_log"     size="0x7000" />
   <memory_region name="mr_fs_gate_log_ack" size="0x1000" />
 
+  <!-- slot 5 (v1.3): el slot HTTP. Las mismas regiones que el slot 3, y como él, sin ventana. -->
+  <memory_region name="mr_stream_gate_slot5_a2b" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot5_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_gate_slot5_b2a" size="0x7000" />
+  <memory_region name="mr_stream_gate_slot5_b2a_ack" size="0x1000" />
+  <memory_region name="mr_slot5_guest"     size="0x400000" page_size="0x200000" />
+  <memory_region name="mr_ctl_shell_slot5_a2b" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot5_a2b_ack" size="0x1000" />
+  <memory_region name="mr_ctl_shell_slot5_b2a" size="0x3000" />
+  <memory_region name="mr_ctl_shell_slot5_b2a_ack" size="0x1000" />
+
   <!-- sotTrace (v1.3, sot/trace.h). sot_trace lee los registros de eventos de la frontera y de
        Shadow Twin (mr_merc_events, mr_shadow_events) y estos dos, que escriben z_core y
        sotsh_orch: cada uno con un solo escritor, todos en solo lectura para sot_trace. Lo que
@@ -385,7 +397,7 @@
   </protection_domain>
 
   <!-- MERCURY. Único PD que une la red con los slots. Tiene un par de anillos y un canal
-       por slot (slot0_vaddr / canal 3, slot1_vaddr / canal 7, slot2_vaddr / canal 9, slot3_vaddr / canal 10, slot4_vaddr / canal 11): son
+       por slot (slot0_vaddr / canal 3, slot1_vaddr / canal 7, slot2_vaddr / canal 9, slot3_vaddr / canal 10, slot4_vaddr / canal 11, slot5_vaddr / canal 12): son
        las filas de su tabla. -->
   <protection_domain name="mercury_gate" priority="220" budget="8000" period="10000" stack_size="0x10000">
     <program_image path="mercury_gate.elf" />
@@ -426,6 +438,10 @@
     <map mr="mr_stream_gate_slot4_a2b_ack" vaddr="0x400c7000" perms="r" />
     <map mr="mr_stream_gate_slot4_b2a" vaddr="0x400c8000" perms="r" />
     <map mr="mr_stream_gate_slot4_b2a_ack" vaddr="0x400cf000" perms="rw" />
+    <map mr="mr_stream_gate_slot5_a2b" vaddr="0x400d0000" perms="rw" setvar_vaddr="slot5_vaddr" />
+    <map mr="mr_stream_gate_slot5_a2b_ack" vaddr="0x400d7000" perms="r" />
+    <map mr="mr_stream_gate_slot5_b2a" vaddr="0x400d8000" perms="r" />
+    <map mr="mr_stream_gate_slot5_b2a_ack" vaddr="0x400df000" perms="rw" />
   </protection_domain>
 
   <!-- SLOT 0 (Nivel 2, LucAs). El padre atiende las llamadas al sistema del hijo.
@@ -500,6 +516,26 @@
     <protection_domain name="sotbox_3" id="0" priority="90" budget="5000" period="20000">
       <program_image path="sotbox_stub.elf" />
       <map mr="mr_slot3_guest" vaddr="0x400000" perms="rwx" />
+    </protection_domain>
+  </protection_domain>
+
+  <!-- SLOT 5 (Nivel 2, LucAs; v1.3): el mismo servidor de ABI, con un servidor HTTP/1.1 de notas
+       adentro (execution/lucas/guest/http). Sin ventana, como el slot 3. No tiene gemelo: Shadow
+       Twin no lo audita todavía. -->
+  <protection_domain name="lucas_slot_5" priority="100" budget="4000" period="20000" stack_size="0x10000">
+    <program_image path="lucas_slot5.elf" />
+    <map mr="mr_slot5_guest"       vaddr="0x60000000" perms="rw" setvar_vaddr="guest_vaddr" />
+    <map mr="mr_stream_gate_slot5_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="gate_vaddr" />
+    <map mr="mr_stream_gate_slot5_a2b_ack" vaddr="0x40007000" perms="rw" />
+    <map mr="mr_stream_gate_slot5_b2a" vaddr="0x40008000" perms="rw" />
+    <map mr="mr_stream_gate_slot5_b2a_ack" vaddr="0x4000f000" perms="r" />
+    <map mr="mr_ctl_shell_slot5_a2b" vaddr="0x40020000" perms="r" setvar_vaddr="ctl_vaddr" />
+    <map mr="mr_ctl_shell_slot5_a2b_ack" vaddr="0x40023000" perms="rw" />
+    <map mr="mr_ctl_shell_slot5_b2a" vaddr="0x40024000" perms="rw" />
+    <map mr="mr_ctl_shell_slot5_b2a_ack" vaddr="0x40027000" perms="r" />
+    <protection_domain name="sotbox_5" id="0" priority="90" budget="5000" period="20000">
+      <program_image path="sotbox_stub.elf" />
+      <map mr="mr_slot5_guest" vaddr="0x400000" perms="rwx" />
     </protection_domain>
   </protection_domain>
 
@@ -929,6 +965,10 @@
     <map mr="mr_ctl_shell_slot4_a2b_ack" vaddr="0x400a3000" perms="r" />
     <map mr="mr_ctl_shell_slot4_b2a" vaddr="0x400a4000" perms="r" />
     <map mr="mr_ctl_shell_slot4_b2a_ack" vaddr="0x400a7000" perms="rw" />
+    <map mr="mr_ctl_shell_slot5_a2b" vaddr="0x400d0000" perms="rw" setvar_vaddr="ctl_slot5_vaddr" />
+    <map mr="mr_ctl_shell_slot5_a2b_ack" vaddr="0x400d3000" perms="r" />
+    <map mr="mr_ctl_shell_slot5_b2a" vaddr="0x400d4000" perms="r" />
+    <map mr="mr_ctl_shell_slot5_b2a_ack" vaddr="0x400d7000" perms="rw" />
     <map mr="mr_ctl_shell_trace_a2b" vaddr="0x400b0000" perms="rw" setvar_vaddr="ctl_trace_vaddr" />
     <map mr="mr_ctl_shell_trace_a2b_ack" vaddr="0x400b3000" perms="r" />
     <map mr="mr_ctl_shell_trace_b2a" vaddr="0x400b4000" perms="r" />
@@ -1142,6 +1182,15 @@
   <channel>
     <end pd="z_tick" id="1" />
     <end pd="z_core" id="6" />
+  </channel>
+  <!-- slot 5 (v1.3) -->
+  <channel>
+    <end pd="mercury_gate" id="12" />
+    <end pd="lucas_slot_5" id="1" />
+  </channel>
+  <channel>
+    <end pd="lucas_slot_5" id="3" />
+    <end pd="sotsh_orch" id="12" />
   </channel>
   <!-- sotTrace: su tic, el aviso a sotfs de que hay registros para guardar, y el control desde sotsh. -->
   <channel>

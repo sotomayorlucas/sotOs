@@ -27,10 +27,11 @@ static const http_decoy_page_t slot5_pages[] = {
     { "/api/v1/status", 0, 200, "OK", NULL, "application/json",
       "{\"status\":\"ok\",\"service\":\"gateway\",\"version\":\"2.4.1\",\"uptime\":86400}" },
 };
-/* Un método que no es de los seis: 405. Todo lo demás que se rechaza, 400, y se avisa que la
- * conexión no sigue. */
+/* Un método que no es de los seis: 405, y la conexión sigue. Todo lo demás que se rechaza, 400; lo
+ * que ni siquiera entra en un mensaje, 431. En esos dos se avisa que la conexión no sigue, y el gate
+ * la cierra. */
 static const http_decoy_error_t slot5_errors[] = {
-    { COMIC_E_ENUM, 405, "Not Allowed", NULL },
+    { COMIC_E_ENUM, 405, "Not Allowed", NULL, 0 },
 };
 const http_decoy_table_t http_decoy_table_slot5 = {
     .name = "panel-web",
@@ -38,5 +39,6 @@ const http_decoy_table_t http_decoy_table_slot5 = {
     .pages = slot5_pages, .npages = COUNT(slot5_pages),
     .missing = { NULL, 0, 404, "Not Found", NULL, "text/html", "<h1>404 Not Found</h1>" },
     .errors = slot5_errors, .nerrors = COUNT(slot5_errors),
-    .other_error = { 0, 400, "Bad Request", "Connection: close" },
+    .other_error = { 0, 400, "Bad Request", "Connection: close", 1 },
+    .too_large = { 0, 431, "Request Header Fields Too Large", "Connection: close", 1 },
 };

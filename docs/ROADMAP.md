@@ -18,6 +18,7 @@
 | **v1.0 Clementina** | Cierre: contratos congelados, estrés, auditoría y la tabla de qué está verificado | hecha |
 | **v1.1** | Z Server: el mecanismo gráfico (`z_core`) separado de la política (`z_wm`) | hecha |
 | **v1.2** | Perfiles: producción sin maquillaje, realismo solo en los slots señuelo | hecha, con lo que quedó afuera anotado abajo |
+| **v1.3** | sotTrace, una dirección por señuelo y HTTP/1.1 estricto | hecha, con lo que quedó afuera anotado abajo |
 
 ## Qué contiene cada una
 
@@ -276,6 +277,36 @@ con qué**: una dirección IP por slot, que es lo que haría falta para que un
 señuelo resista una batería completa de sondas; y medir los perfiles contra
 equipos reales. Lo que quedó sin decidir: que el perfil del gate sea por slot.
 
+**v1.3 · Saber qué pasó, y un protocolo de texto.** Tres cosas, las tres para
+que el sistema se pueda operar y no solo demostrar.
+
+Lo que entró (v1.3.0):
+
+- **sotTrace.** Un PD nuevo, `sot_trace`, que lee en solo lectura las páginas
+  de eventos de la frontera, de Shadow Twin, de `z_core` y de `sotsh_orch`, y
+  arma un registro único: numerado, encadenado con SHA-256 y guardado en sotDB.
+  `trace tail`, `trace slot <n>`, `trace status` y `trace export` en `sotsh`. El
+  paquete exportado va firmado por `sotfs` y se comprueba afuera con
+  `tools/verify_forensic_bundle.py`. La frontera no cambió por esto: no sabe
+  que la leen.
+- **Una dirección IP por slot señuelo.** Era lo que v1.2 anotaba como "no hay
+  con qué". Cada señuelo es otro host: su dirección, su puerto y el TTL de su
+  perfil en todo lo que sale de ahí. Y los defectos plantados de `net_stack.c`,
+  que en v1.2 se hicieron a mano, corren solos con `make test-mutants`.
+- **HTTP/1.1 estricto**, en un slot nuevo (el 5, por `:8080`). Una etapa a mano
+  para las líneas y las cabeceras, un contrato generado para decidir, y una
+  regla: lo que se puede leer de dos maneras no pasa. Solo lectura en vivo (de
+  seis métodos pasan dos). En deception, páginas señuelo, y **lo que manda
+  quien cae en ellas queda entero en sotDB**, firmado en el mismo paquete.
+
+Está en las secciones 3.16 a 3.18 de [ARCHITECTURE.md](ARCHITECTURE.md), y sus
+límites, en la 6. Lo que quedó afuera **a propósito**: HTTP más grande que una
+cápsula (292 bytes), TLS, y normalizar el destino, que sigue siendo defensa del
+programa del slot. Lo que quedó afuera **porque no se hizo**: rotación o cupo
+del registro en sotDB (se puede llenar), un gemelo de Shadow Twin para el slot
+HTTP, CBMC sobre la etapa de HTTP y sobre sotTrace, una MAC por señuelo, y que
+el verificador del paquete lleve memoria para avisar de un disco vuelto atrás.
+
 **Lo que sigue después de 1.0**, sin fecha y en el orden en que más cambiaría lo que
 se puede afirmar:
 
@@ -289,7 +320,8 @@ El problema de x7 en LucAs (P-01) sigue sin versión.
 
 Fuera hasta nuevo aviso: el perfil deception completo (personas con estado,
 red sintética). Lo que hay hoy de deception son tablas de señuelos sin estado
-y, desde v1.2, la huella de red básica y la demora de los slots señuelo.
+y, desde v1.2, la huella de red básica y la demora de los slots señuelo; desde
+v1.3, una dirección por señuelo y páginas señuelo de HTTP.
 
 ## Principios de alcance (v0.2 en adelante)
 

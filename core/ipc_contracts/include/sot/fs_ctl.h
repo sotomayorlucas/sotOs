@@ -29,10 +29,12 @@ enum {
                                * serie de depuración. El formato está en tools/verify_forensic_bundle.py */
 };
 
-/* Lo que firma sotfs en un paquete de sotTrace: SHA-256 de este texto (con su 0 final), la cantidad
- * de registros, la posición del primero y la generación de sotDB (u64 LE cada uno), la raíz Merkle
- * de esa generación (32 bytes) y el SHA-256 de los registros, cada uno como su posición (u64 LE)
- * seguida de sus 112 bytes tal como están guardados. */
+/* Lo que firma sotfs en un paquete de sotTrace, en este orden: este texto (con su 0 final), la
+ * cantidad de registros, la posición del primero y la generación de sotDB (u64 LE cada uno), la
+ * raíz Merkle de esa generación (32 bytes), el SHA-256 de los registros (cada uno como su posición,
+ * u64 LE, seguida de sus 112 bytes tal como están guardados), la cantidad de cargas de señuelos
+ * (u64 LE) y el SHA-256 de las cargas (cada una como su posición, u64 LE, seguida de su encabezado
+ * sot_payload_t y de sus bytes, tal como están guardados; sot/evidence.h). */
 #define SOT_TRACE_EXPORT_DOMAIN "sotOs Clementina: paquete forense de sotTrace v1"
 
 /* arg[0] de SOT_CTL_FS_SNAPSHOT. */

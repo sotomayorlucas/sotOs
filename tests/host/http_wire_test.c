@@ -214,13 +214,20 @@ static void decoys(void)
               && strstr((char *)out, "\r\nServer: nginx\r\n"), 0,
           "/admin trae WWW-Authenticate y la cabecera Server de la tabla");
     CHECK(http_decoy_answer(t, &get_admin, small, sizeof small) == 0, 0, "si no entra, no se contesta a medias");
-    n = http_decoy_reject(t, COMIC_E_WHERE, out, sizeof out);
+    bool closes = false;
+    n = http_decoy_reject(t, COMIC_E_WHERE, &closes, out, sizeof out);
     out[n < sizeof out ? n : sizeof out - 1] = 0;
-    CHECK(strstr((char *)out, "\r\nConnection: close\r\n") && strstr((char *)out, "\r\nServer: nginx\r\n"), 0,
-          "el 400 avisa que la conexion no sigue");
-    n = http_decoy_reject(t, COMIC_E_ENUM, out, sizeof out);
+    CHECK(strstr((char *)out, "\r\nConnection: close\r\n") && strstr((char *)out, "\r\nServer: nginx\r\n") && closes, 0,
+          "el 400 avisa que la conexion no sigue, y le dice al gate que la cierre");
+    n = http_decoy_reject(t, COMIC_E_ENUM, &closes, out, sizeof out);
     out[n < sizeof out ? n : sizeof out - 1] = 0;
-    CHECK(!strstr((char *)out, "Connection"), 0, "el 405 no");
+    CHECK(!strstr((char *)out, "Connection") && !closes, 0, "el 405 no, ni lo uno ni lo otro");
+    n = http_decoy_too_large(t, out, sizeof out);
+    CHECK(answer_is_sound(out, n, HTTP_OP_GET, "el señuelo a lo que no entra en un mensaje") == 431, 0,
+          "a lo que no llega a ser un mensaje, 431, dentro del contrato de salida");
+    out[n < sizeof out ? n : sizeof out - 1] = 0;
+    CHECK(strstr((char *)out, "\r\nConnection: close\r\n") != NULL, 0, "y tambien avisa que la conexion no sigue");
+    CHECK(http_decoy_too_large(t, small, sizeof small) == 0, 0, "si no entra, tampoco se contesta a medias");
 
     static const uint16_t statuses[] = { COMIC_E_ENUM,
                                          COMIC_E_WHERE,
@@ -231,9 +238,10 @@ static void decoys(void)
                                          PROTO_E_SESSION };
     static const unsigned codes[] = { 405, 400, 400, 400, 400, 400, 400 };
     for (unsigned i = 0; i < sizeof statuses / sizeof statuses[0]; i++) {
-        n = http_decoy_reject(t, statuses[i], out, sizeof out);
+        n = http_decoy_reject(t, statuses[i], &closes, out, sizeof out);
         unsigned code = answer_is_sound(out, n, HTTP_OP_GET, "el señuelo a un pedido rechazado");
-        CHECK(code == codes[i], statuses[i], "a cada rechazo, su codigo: 405 al metodo que no va, 400 a lo demas");
+        CHECK(code == codes[i] && closes == (code == 400), statuses[i],
+              "a cada rechazo, su codigo: 405 al metodo que no va, 400 a lo demas; y solo el 400 cierra");
     }
 }
 
@@ -316,6 +324,12 @@ static void descriptor(void)
     CHECK(proto_http.response(MSG("HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n"), &r, &err_at)
               == COMIC_E_WHERE, 0,
           "una respuesta informativa no sale");
+    CHECK(proto_http.decoy_rejected(&http_decoy_table_slot5, MSG("x"), COMIC_E_WHERE, 0, out, sizeof out, &n) == PROTO_ANSWER_LAST
+              && n > 0, 0, "el descriptor dice que el 400 es lo ultimo: el gate contesta y cierra");
+    CHECK(proto_http.decoy_unframed && proto_http.decoy_unframed(&http_decoy_table_slot5, out, sizeof out, &n) == PROTO_ANSWER_LAST
+              && n > 0 && !memcmp(out, "HTTP/1.1 431 ", 13), 0, "y que a lo que no se puede delimitar se le contesta 431 y se cierra");
+    CHECK(proto_http.decoy_unframed(&http_decoy_table_slot5, out, 10, &n) == PROTO_ANSWER_NONE, 0, "si no entra, nada");
+    CHECK(proto_http.answers_in_order, 0, "HTTP no numera: el gate no contesta nada por su cuenta con un pedido pendiente");
     CHECK(!strcmp(proto_http.name, "http") && !strcmp(proto_http.decoys_name(&http_decoy_table_slot5), "panel-web")
               && proto_http.machine && !memcmp(proto_http.request_hash, HTTP_REQUEST_V1_GRAMMAR_HASH, 32), 0,
           "el descriptor tiene nombre, tabla, maquina y la identidad del contrato");

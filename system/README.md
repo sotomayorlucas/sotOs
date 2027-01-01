@@ -2,7 +2,7 @@
 
 | Archivo | Qué es |
 |---|---|
-| `clementina.system` | el sistema en `qemu_virt_aarch64`: escritorio, red, Mercury, Shadow Twin, el disco con sotFS y cinco slots (0: LucAs con Modbus/TCP, 1: nanoVM de sotHyper, 2: LucAs con DNP3, 3: LucAs con RESP, 4: dAVE con un programa de Windows). Es el archivo de referencia de la política |
+| `clementina.system` | el sistema en `qemu_virt_aarch64`: escritorio, red, Mercury, Shadow Twin, el disco con sotFS, sotTrace y seis slots (0: LucAs con Modbus/TCP, 1: nanoVM de sotHyper, 2: LucAs con DNP3, 3: LucAs con RESP, 4: dAVE con un programa de Windows, 5: LucAs con HTTP/1.1). Es el archivo de referencia de la política |
 | `clementina_riscv64.system` | el mismo sistema en `qemu_virt_riscv64` (v0.5), sin los slots 1 y 4 |
 | `clementina_nanovm.system` | el slot 1 solo, sin escritorio: red, gate, VMM y `sotsh` por puerto serie. Mismos binarios. Solo AArch64 |
 | `include/layout.h` | las direcciones y tamaños del SDF que también necesita el código C y que no dependen de la placa, y la tabla de puertos de los slots |

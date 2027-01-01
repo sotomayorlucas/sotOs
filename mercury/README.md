@@ -4,11 +4,12 @@ Heredado de MercuriOS v0.5 y repartido en PDs de Microkit.
 
 | Directorio | Qué es | Origen |
 |---|---|---|
-| `langsec/` | `comic`: lenguaje de contratos, dos compiladores (Rust y Python), comic-vm, gramáticas, especificación, pruebas | MercuriOS, sin cambios salvo `build.sh`, `tests/dual.sh` y las gramáticas nuevas (respuestas Modbus; pedidos y respuestas DNP3 y RESP). El lenguaje y los generadores no se tocaron |
+| `langsec/` | `comic`: lenguaje de contratos, dos compiladores (Rust y Python), comic-vm, gramáticas, especificación, pruebas | MercuriOS, sin cambios salvo `build.sh`, `tests/dual.sh` y las gramáticas nuevas (respuestas Modbus; pedidos y respuestas DNP3, RESP y, desde v1.3, HTTP). El lenguaje y los generadores no se tocaron |
 | `capsules/` | cápsulas MCP1 firmadas con Ed25519; SHA-256, SHA-512 | nuevo (el formato es de MercuriOS) |
-| `gate/` | `mercury_gate`: el PD por el que pasa todo. `proto.h` es lo que el gate le pide a un protocolo, y `proto_modbus.c`, `proto_dnp3.c` y `proto_resp.c` son los tres que hay. `session.c` interpreta la máquina de sesión que declara un protocolo. `decoy.c`, `dnp3_decoy.c`, `resp_decoy.c` y `decoy_tables.c` son los señuelos del perfil deception; `mrepro.c` arma los artefactos `.mrepro` | nuevo |
+| `gate/` | `mercury_gate`: el PD por el que pasa todo. `proto.h` es lo que el gate le pide a un protocolo, y `proto_modbus.c`, `proto_dnp3.c`, `proto_resp.c` y, desde v1.3, `proto_http.c` son los cuatro que hay. `session.c` interpreta la máquina de sesión que declara un protocolo. `decoy.c`, `dnp3_decoy.c`, `resp_decoy.c` y `decoy_tables.c` son los señuelos del perfil deception; `mrepro.c` arma los artefactos `.mrepro` | nuevo |
 | `dnp3/` | lo de DNP3 que comparten el gate y Shadow Twin: `dnp3_link.c` (CRC-16 y bloques, **escrito a mano**: es lo que `comic` no puede expresar) y `dnp3_app.c` (qué es cada código de función) | nuevo en v0.4 |
 | `resp/` | lo de RESP que comparten el gate y Shadow Twin: `resp_wire.c` (largos en decimal, fines de línea y nombres de comandos, **escrito a mano** por la misma razón) | nuevo en v0.8 |
+| `http/` | lo de HTTP/1.1: `http_wire.c` (líneas, cabeceras y largo del cuerpo, **escrito a mano** por la misma razón). Es la etapa que no deja pasar un mensaje que se pueda leer de dos maneras; su encabezado dice el subconjunto, regla por regla | nuevo en v1.3 |
 | `shadow_twin/` | `mercury_shadow`: oráculo comic-vm, un gemelo desechable por slot auditado y su watchdog. `audit.h` es lo que le pide a un protocolo, con `audit_modbus.c`, `audit_dnp3.c` y `audit_resp.c`. `tick.c` es `shadow_tick`, el PD que le marca el tiempo | diseño de MercuriOS, código nuevo |
 
 ## Qué cambió respecto de MercuriOS
@@ -37,7 +38,11 @@ contestar según por qué rechazó el contrato (`decoy_reject_t`). Para un slot
 DNP3 (`dnp3_decoy_table_t`): las banderas de sus entradas binarias, los
 valores de sus entradas analógicas y qué bits de IIN2 contestar a un pedido
 rechazado. Para uno RESP (`resp_decoy_table_t`): claves con su valor y qué
-error contestar. Cada slot apunta a la suya en la tabla `slots[]` de `gate.c`.
+error contestar. Para uno HTTP (`http_decoy_table_t`, en
+`gate/http_decoy_tables.c`): qué páginas "existen" y qué contesta cada una
+según el método lea o escriba, qué se contesta a lo demás, y en qué errores el
+gate cierra la conexión después de contestar. Cada slot apunta a la suya en la
+tabla `slots[]` de `gate.c`.
 `tests/host/gate_test.c` fija lo que contesta el slot 0 para tres registros, y
 `tests/dnp3_test_frames.py` repite a mano la tabla del slot 2 para comparar
 cada señuelo byte a byte; si se cambia una tabla hay que cambiar esas pruebas
@@ -58,7 +63,7 @@ tiene que saber para usarlos. `gate.c` no se toca.
 
 1. Los dos contratos, como arriba. Si el protocolo tiene algo que `comic` no
    puede expresar, va en una etapa previa, pura y sin estado, en su propio
-   directorio (como `dnp3/dnp3_link.c` o `resp/resp_wire.c`), y se documenta como escrita a mano:
+   directorio (como `dnp3/dnp3_link.c`, `resp/resp_wire.c` o `http/http_wire.c`), y se documenta como escrita a mano:
    qué valida esa etapa y qué valida el contrato, por separado.
 2. `gate/proto_NOMBRE.c` con su `gate_proto_t` (`gate/proto.h` dice qué es
    cada campo y las reglas: sin estado propio, veredicto de un reconocedor
@@ -71,6 +76,14 @@ tiene que saber para usarlos. `gate.c` no se toca.
 5. Sus casos en `tests/host/gate_test.c`, con las tramas esperadas armadas por
    una implementación que no comparta código con el sistema.
 
+Tres cosas del descriptor existen desde v1.3, por HTTP, y sirven a cualquier
+protocolo: `answers_in_order` (las respuestas no llevan número: con un pedido
+sin contestar el gate no contesta nada por su cuenta, corta), el valor
+`PROTO_ANSWER_LAST` (un señuelo después del cual el gate cierra) y
+`decoy_unframed` (qué contestar, en deception, a bytes que no llegaron a ser un
+mensaje). Y de todo mensaje que recibe un señuelo el gate manda la carga entera
+a `sotfs` (`sot/evidence.h`), sea del protocolo que sea.
+
 Lo que una conexión puede recordar es un estado, un byte y una clave de hasta
 256 bytes. Lo que pida más (reensamblar fragmentos, contar, medir tiempo) no
 entra por acá: eso es P-13.
@@ -82,6 +95,7 @@ todos los contratos, incluidos los de DNP3 y RESP. No corre CBMC ni los mutantes
 (hace falta `cbmc`), ni el cruce con Suricata. `tests/host/capsule_test.c`
 cubre las cápsulas, `tests/host/dnp3_link_test.c` la etapa de enlace de DNP3
 con sus contratos detrás, `tests/host/resp_wire_test.c` la de RESP,
-`tests/host/session_test.c` el motor de sesiones, y `tests/host/gate_test.c`
-el gate con los tres protocolos. Las etapas a mano y las tablas de sesión
-pasan además por CBMC (`make verify`).
+`tests/host/http_wire_test.c` la de HTTP (v1.3), `tests/host/session_test.c` el
+motor de sesiones, y `tests/host/gate_test.c` el gate con los cuatro
+protocolos. Las etapas a mano de DNP3 y RESP y sus tablas de sesión pasan
+además por CBMC (`make verify`); la de HTTP, todavía no.

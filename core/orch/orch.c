@@ -7,7 +7,7 @@
 
 /* setvar_vaddr en el SDF; quedan en 0 si el SDF no mapea la región. */
 uintptr_t ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr, ctl_fs_vaddr, ctl_slot2_vaddr, ctl_slot3_vaddr,
-    ctl_slot4_vaddr, ctl_trace_vaddr;
+    ctl_slot4_vaddr, ctl_trace_vaddr, ctl_slot5_vaddr;
 /* El registro de eventos de este PD para sotTrace (sot/trace.h): lo que el operador hace con los
  * slots. Solo este PD lo escribe; sot_trace lo lee. */
 uintptr_t trace_events_vaddr;
@@ -26,6 +26,7 @@ static orch_peer_t peers[] = {
     { .name = "lucas_slot_3",   .alias = "slot3",   .verbs = "status start stop load" },
     { .name = "dave_slot_4",    .alias = "slot4",   .verbs = "status start stop load" },
     { .name = "sot_trace",      .alias = "trace",   .verbs = "status tail slot" },
+    { .name = "lucas_slot_5",   .alias = "slot5",   .verbs = "status start stop" },
 };
 #define NPEERS ((int)(sizeof peers / sizeof peers[0]))
 
@@ -33,7 +34,7 @@ void orch_init(void)
 {
     /* En el mismo orden que `peers`. */
     uintptr_t base[] = { ctl_merc_vaddr, ctl_shadow_vaddr, ctl_slot0_vaddr, ctl_slot1_vaddr, ctl_fs_vaddr, ctl_slot2_vaddr,
-                         ctl_slot3_vaddr, ctl_slot4_vaddr, ctl_trace_vaddr };
+                         ctl_slot3_vaddr, ctl_slot4_vaddr, ctl_trace_vaddr, ctl_slot5_vaddr };
     if (trace_events_vaddr) {
         trace_log = (sot_mev_log_t *)trace_events_vaddr;
         sot_mev_init(trace_log, L_EVENTS_SIZE);

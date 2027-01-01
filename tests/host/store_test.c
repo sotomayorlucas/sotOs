@@ -300,6 +300,37 @@ static void test_trace(void)
     CHECK(store_trace_put(&st, batch, 1) == STORE_OK && store_trace_count(&st) == STORE_TRACE_BATCH + 1 && verifies(), "y el arbol entero verifica");
 }
 
+/* Las cargas de los señuelos (v1.3): lo que mandó quien recibió un señuelo. Una por transacción. */
+static void test_payloads(void)
+{
+    uint8_t in[STORE_MREPRO_MAX + 1], out[STORE_MREPRO_MAX];
+    uint32_t len = 0;
+    sotdb_info_t before, after;
+    for (uint32_t i = 0; i < sizeof in; i++) {
+        in[i] = (uint8_t)(i * 13 + 5);
+    }
+    fresh(ZONE_PAGES);
+    CHECK(store_payload_count(&st) == 0 && store_payload_get(&st, 1, out, sizeof out, &len) == STORE_E_NOTFOUND, "sin cargas todavia");
+    store_info(&st, &before);
+    CHECK(store_payload_put(&st, in, 324) == STORE_OK && store_payload_put(&st, in + 7, 33) == STORE_OK && store_payload_count(&st) == 2,
+          "dos cargas se guardan, una larga y una corta");
+    store_info(&st, &after);
+    CHECK(after.generation == before.generation + 2 && after.keys == before.keys + 3, "cada una en su transaccion: dos claves y el contador");
+    CHECK(store_payload_get(&st, 1, out, sizeof out, &len) == STORE_OK && len == 324 && !memcmp(out, in, 324)
+          && store_payload_get(&st, 2, out, sizeof out, &len) == STORE_OK && len == 33 && !memcmp(out, in + 7, 33),
+          "y se leen por su posicion, byte a byte y con su largo");
+    CHECK(store_payload_get(&st, 3, out, sizeof out, &len) == STORE_E_NOTFOUND && store_payload_get(&st, 0, out, sizeof out, &len)
+          == STORE_E_NOTFOUND, "una posicion que no existe no se encuentra");
+    CHECK(store_payload_put(&st, in, 0) == STORE_E_INVAL && store_payload_put(&st, in, sizeof in) == STORE_E_INVAL
+          && store_payload_count(&st) == 2, "una carga vacia o que no entra en un valor se rechaza y no gasta posicion");
+    CHECK(keys_with_prefix("payload/") == 2 && keys_with_prefix("meta/") == 1, "las claves son las de store.h: bajo payload/ y su contador");
+    CHECK(put_artifacts(0, 1) && store_trace_put(&st, in, 1) == STORE_OK && store_payload_count(&st) == 2 && store_mrepro_count(&st) == 1
+          && store_trace_count(&st) == 1, "las tres series (.mrepro, sotTrace y cargas) llevan cada una su cuenta");
+    CHECK(reboot() == STORE_OK && store_payload_count(&st) == 2 && store_payload_get(&st, 2, out, sizeof out, &len) == STORE_OK && len == 33,
+          "al reabrir estan las dos, y la posicion sigue donde iba");
+    CHECK(store_payload_put(&st, in, 10) == STORE_OK && store_payload_count(&st) == 3 && verifies(), "y el arbol entero verifica");
+}
+
 static void test_blobs(void)
 {
     store_blob_info_t info;
@@ -884,6 +915,7 @@ int main(int argc, char **argv)
     if (argc == 3 && !strcmp(argv[1], "--dump")) return dump(argv[2]);
     test_mrepro();
     test_trace();
+    test_payloads();
     test_blobs();
     test_interrupted_writes();
     test_bit_flips();

@@ -115,7 +115,7 @@ size_t http_decoy_answer(const http_decoy_table_t *t, const http_decoy_request_t
     return reply(t->server, page->code, page->reason, page->extra, page->type, body, out, cap);
 }
 
-size_t http_decoy_reject(const http_decoy_table_t *t, uint16_t status, uint8_t *out, size_t cap)
+size_t http_decoy_reject(const http_decoy_table_t *t, uint16_t status, bool *closes, uint8_t *out, size_t cap)
 {
     const http_decoy_error_t *error = &t->other_error;
     for (unsigned i = 0; i < t->nerrors; i++) {
@@ -124,5 +124,11 @@ size_t http_decoy_reject(const http_decoy_table_t *t, uint16_t status, uint8_t *
             break;
         }
     }
+    *closes = error->closes != 0;
     return reply(t->server, error->code, error->reason, error->extra, NULL, "", out, cap);
+}
+
+size_t http_decoy_too_large(const http_decoy_table_t *t, uint8_t *out, size_t cap)
+{
+    return reply(t->server, t->too_large.code, t->too_large.reason, t->too_large.extra, NULL, "", out, cap);
 }

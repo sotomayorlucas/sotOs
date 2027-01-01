@@ -15,6 +15,8 @@ static const char K_MANIFEST[] = "manifest/";
 static const char K_BLOB[] = "blob/";
 static const char K_TRACE[] = "trace/";
 static const char K_TRACE_NEXT[] = "meta/trace-next";
+static const char K_PAYLOAD[] = "payload/";
+static const char K_PAYLOAD_NEXT[] = "meta/payload-next";
 
 /* Una clave en armado: nunca pasa de SOTDB_KEY_MAX porque sus partes están acotadas
  * (un prefijo fijo, un nombre de hasta STORE_NAME_MAX y un número). */
@@ -173,14 +175,29 @@ static int load_next_trace(store_t *st)
     return st->trace_next >= 1 ? SOTDB_OK : SOTDB_E_CORRUPT;
 }
 
+static int load_next_payload(store_t *st)
+{
+    uint8_t val[8];
+    uint32_t len = 0;
+    int rc = sotdb_get((const uint8_t *)K_PAYLOAD_NEXT, sizeof K_PAYLOAD_NEXT - 1, val, sizeof val, &len);
+    if (rc < 0) return rc;
+    if (rc == 1 && len != sizeof val) return SOTDB_E_CORRUPT;
+    st->payload_next = rc == 1 ? get64le(val) : 1;
+    return st->payload_next >= 1 ? SOTDB_OK : SOTDB_E_CORRUPT;
+}
+
 static int load_counts(store_t *st)
 {
     st->state = STORE_ST_OPEN;          /* las lecturas de abajo la necesitan abierta */
     st->mrepro_next = 1;
     st->trace_next = 1;
+    st->payload_next = 1;
     int rc = load_next_mrepro(st);
     if (rc == SOTDB_OK) {
         rc = load_next_trace(st);
+    }
+    if (rc == SOTDB_OK) {
+        rc = load_next_payload(st);
     }
     if (rc == SOTDB_OK) {
         rc = count_blobs(st);
@@ -204,6 +221,7 @@ static store_err_t opened(store_t *st, int rc, uint64_t pages, store_state_t on_
     st->why = rc;
     st->mrepro_next = 1;
     st->trace_next = 1;
+    st->payload_next = 1;
     st->blobs = 0;
     return fail(st, rc);
 }
@@ -346,6 +364,56 @@ store_err_t store_trace_get(store_t *st, uint64_t position, uint8_t out[STORE_TR
     int rc = sotdb_get(key.bytes, key.len, out, STORE_TRACE_BYTES, &len);
     if (rc < 0) return fail(st, rc);
     if (rc == 1 && len != STORE_TRACE_BYTES) return fail(st, SOTDB_E_CORRUPT);
+    return rc == 1 ? STORE_OK : STORE_E_NOTFOUND;
+}
+
+/* ------------------------------------------------------------------ */
+/* Cargas de señuelos (v1.3)                                           */
+/* ------------------------------------------------------------------ */
+
+static void key_payload(key_t *k, uint64_t position)
+{
+    k->len = 0;
+    key_text(k, K_PAYLOAD);
+    key_be(k, position, 8);
+}
+
+store_err_t store_payload_put(store_t *st, const uint8_t *payload, uint32_t len)
+{
+    key_t key;
+    uint8_t next[8];
+    if (st->state != STORE_ST_OPEN) return STORE_E_STATE;
+    if (len == 0 || len > STORE_MREPRO_MAX) return STORE_E_INVAL;
+    uint64_t mine = st->payload_next;
+    key_payload(&key, mine);
+    put64le(next, mine + 1);
+    int rc = sotdb_begin();
+    if (rc == SOTDB_OK) {
+        rc = sotdb_put(key.bytes, key.len, payload, len);
+    }
+    if (rc == SOTDB_OK) {
+        rc = sotdb_put((const uint8_t *)K_PAYLOAD_NEXT, sizeof K_PAYLOAD_NEXT - 1, next, sizeof next);
+    }
+    if (rc != SOTDB_OK) return write_failed(st, rc);
+    store_err_t done = commit(st);
+    /* Como con los `.mrepro`: tras un commit dudoso vale lo que dice el disco. */
+    if (done != STORE_OK && !(st->state == STORE_ST_OPEN && st->payload_next == mine + 1)) return done;
+    st->payload_next = mine + 1;
+    return STORE_OK;
+}
+
+uint64_t store_payload_count(const store_t *st)
+{
+    return st->state == STORE_ST_OPEN ? st->payload_next - 1 : 0;
+}
+
+store_err_t store_payload_get(store_t *st, uint64_t position, uint8_t *out, uint32_t cap, uint32_t *len)
+{
+    key_t key;
+    if (!readable(st)) return STORE_E_STATE;
+    key_payload(&key, position);
+    int rc = sotdb_get(key.bytes, key.len, out, cap, len);
+    if (rc < 0) return fail(st, rc);
     return rc == 1 ? STORE_OK : STORE_E_NOTFOUND;
 }
 
