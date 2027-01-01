@@ -172,15 +172,15 @@ signed char net_persona_in(struct tcp_pcb *pcb, struct tcp_hdr *hdr, unsigned sh
     return ERR_OK;
 }
 
-/* Una conexión nueva a un puerto señuelo, antes de que lwIP le conteste el SYN: toma el TTL del
- * perfil y se anota qué perfil es y qué ofreció el par. Solo los puertos señuelo tienen esto
- * registrado, y su perfil anotado en el bloque que escucha (listen_on). */
+/* Una conexión nueva a un puerto señuelo, antes de que lwIP le conteste el SYN: se anota qué
+ * perfil es y qué ofreció el par. Solo los puertos señuelo tienen esto registrado, y su perfil
+ * anotado en el bloque que escucha (listen_on). El TTL no se pone acá: lo pone shaped_output a
+ * todo lo que sale con la dirección de un señuelo, sea de una conexión o no. */
 static err_t on_decoy_syn(u8_t id, struct tcp_pcb_listen *lpcb, struct tcp_pcb *npcb)
 {
     uintptr_t persona = (uintptr_t)tcp_ext_arg_get((const struct tcp_pcb *)lpcb, id) >> TAG_PERSONA_SHIFT;
     const persona_t *who = persona_by_id((unsigned)persona);
     if (!who) return ERR_OK;
-    npcb->ttl = who->ttl;
     tcp_ext_arg_set(npcb, id, (void *)((persona << TAG_PERSONA_SHIFT) | syn_peer));
     return ERR_OK;
 }

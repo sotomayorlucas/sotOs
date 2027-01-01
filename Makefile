@@ -835,6 +835,12 @@ verify-mutants: $(CONTRACT_H)
 	SOTOS_BUILD=$(B) python3 tests/cbmc/run.py --mutants
 	$(MAKE) --no-print-directory -C core/sotdb kani-mutants
 
+# Defectos plantados que necesitan armar otra imagen (v1.3): cada uno tiene que hacer fallar a la prueba que
+# dice cubrirlo. Unos 10 minutos: un arranque de QEMU por defecto. No es parte de `make test`.
+test-mutants: all nanovm host-tests
+	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/persona_mutants.py
+	SOTOS_ARCH=$(ARCH) python3 tests/net_stack_mutants.py
+
 # Estrés (v1.0): lo mismo que ya está en `make test`, muchas más veces. Unos 8 minutos.
 stress: all nanovm host-tests
 	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/dnp3_fuzz.py 1000000 12
