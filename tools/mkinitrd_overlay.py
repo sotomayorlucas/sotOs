@@ -20,8 +20,9 @@ import gzip
 import io
 import sys
 
-# El DTB del invitado declara el initrd en [0x4d000000, 0x4e000000).
-INITRD_WINDOW = 0x1000000
+# El DTB del invitado declara el initrd en [0x4d000000, 0x4f000000): 32 MiB desde v1.4 (eran 16), hasta
+# donde está el propio DTB (VM_DTB_ADDR de vm_layout.h).
+INITRD_WINDOW = 0x2000000
 
 
 def entry(ino, name, mode, data):

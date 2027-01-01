@@ -79,6 +79,7 @@ if [ "${1:-}" != "--quick" ]; then
 fi
 run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM donde la placa lo tiene, Shadow Twin, cupos por puerto y ventanas" python3 tests/smoke_qemu.py
 run "programas de Linux de verdad en el escritorio, en QEMU: havoc y swayimg de Alpine dentro de la nanoVM, con foco, teclado, arrastre y marco infalsificable" skippable python3 tests/desktop_apps_qemu.py
+run "la nanoVM como puesto desechable, en QEMU: nano, htop, lsof, ip y ss de Alpine en su terminal, y slot 1 reset: vuelve de su imagen sin lo que se hizo, sin tocar al operador ni a los otros slots" skippable python3 tests/nanovm_apps_qemu.py
 run "Z Server en QEMU: z-wm muerto y colgado con el escritorio en uso; z-core sigue componiendo y lo reinicia sin perder ventanas, sesion ni foco" skippable python3 tests/zserver_qemu.py
 run "Z Server v2 en QEMU: los tres repartos, la division, promover, tamaño con teclado y con puntero, y z-wm reiniciado con todo eso en su lugar" python3 tests/zwm_qemu.py
 run "la huella de red vista desde el cable, en QEMU: produccion sale tal cual, los senuelos con su TTL, ventana, opciones, demora y excepciones" python3 tests/net_persona_qemu.py

@@ -88,3 +88,21 @@ blob apk-tiff.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/tiff-
 blob apk-libwebp.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libwebp-1.6.0-r0.apk 808eac0eba50a5a7de86e280f4337281eace15a6b10301ee04de3d39f212cfb9
 blob apk-zlib.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/zlib-1.4-r0.apk c9bc3c75104ffba5785277b38eb83bf90ea83539e3bb26c617864fb78dcb4462
 blob apk-zstd-libs.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/zstd-libs-1.6.0-r1.apk 621c9247644e398fd3d32bba10fbf68c18f05b7941f1d055c4d48311fbfa9673
+
+# v1.4: más programas de Linux de verdad para la nanoVM, de los mismos paquetes de Alpine 3.23 y
+# con las mismas condiciones (sin modificar; corren dentro del invitado; ningún PD de sotOs enlaza
+# nada de ellos; cada uno con la licencia de su proyecto, que viene en su paquete). Un editor
+# (nano 8.7, GPL-3.0-or-later), diagnóstico (htop 3.4.1 y lsof 4.99.5) y red (ip y ss de iproute2
+# 6.17.0). El resto son las bibliotecas que enlazan y la base de terminfo de ncurses.
+# Se probó sumar un tercer programa con ventana (wev 1.1.0): crea su ventana y falla al arrancar
+# contra wayland_bridge. No se agregó: hacerlo entrar era agrandar el puente.
+blob apk-nano.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/nano-8.7-r0.apk 24d0ec5579c2720c55e08a3c0e44d6a74d03e6e3cb03e492bad2306b76ecd81e
+blob apk-htop.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/htop-3.4.1-r2.apk 2117f5bed69e1aca134d4190448990d118bca29ac586055567378d839e77d381
+blob apk-libncursesw.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libncursesw-6.5_p20251123-r0.apk 7fe332c8af8b97579e89df56466f83f4abda5040a18e1842c07d684320bbef4b
+blob apk-ncurses-terminfo-base.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/ncurses-terminfo-base-6.5_p20251123-r0.apk 6952a6b39abaf7bbc498cb085f0f59bf23619b53b3f7328b08fe50c0198a2bd4
+blob apk-iproute2-minimal.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/iproute2-minimal-6.17.0-r0.apk cb59fda34bb6683b09cf510985d0d00aebfb78e00c5fd872fa4cd7095175a4a9
+blob apk-iproute2-ss.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/iproute2-ss-6.17.0-r0.apk 942732a0f2d905a0934c3806568065b2463c05be0e9d5e545707ec3164047179
+blob apk-libcap2.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libcap2-2.78-r0.apk b92145d3ceaf2ba81106241e2939eafc7aacb9c32590e4b1be37171fd2f61112
+blob apk-libelf.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libelf-0.194-r0.apk a92cb7309a0096234fbdd4e19a499e56337d9bb1fe18eb9d5ef6a89a4b46dbc6
+blob apk-libmnl.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/libmnl-1.0.5-r2.apk e4d193a3cb4a44defd722292edde361e941b891ed93fcea94bbcf13b0972c5bb
+blob apk-lsof.apk https://dl-cdn.alpinelinux.org/alpine/v3.23/main/aarch64/lsof-4.99.5-r0.apk 80c93590206b984a6fac7e825b4b1701eb93e381f5f2108b3338bad56dd30aba
