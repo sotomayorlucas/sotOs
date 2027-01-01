@@ -100,9 +100,18 @@ static void say_recent(int slot, uint32_t wanted)
         say(slot < 0 ? "(sin registros todavia)" : "(sin registros de ese slot)");
         return;
     }
-    for (unsigned i = 0; i < n; i++) {
-        size_t len = trace_line(recent[i], line, sizeof line);
-        if (resp.len + len + 1 > SOT_CTL_TEXT_MAX) break;       /* una respuesta, renglones enteros */
+    /* Una respuesta, con renglones enteros. Si no entran todos, quedan afuera los más viejos: lo que
+     * se muestra termina siempre en el último registro. */
+    unsigned first = n;
+    size_t room = SOT_CTL_TEXT_MAX - resp.len;
+    while (first > 0) {
+        size_t len = trace_line(recent[first - 1], line, sizeof line) + 1;
+        if (len > room) break;
+        room -= len;
+        first--;
+    }
+    for (unsigned i = first; i < n; i++) {
+        trace_line(recent[i], line, sizeof line);
         say(line);
         say("\n");
         sddf_dprintf("sot_trace: %s\n", line);                  /* y por el serie, como lo demás que se le muestra al operador */
