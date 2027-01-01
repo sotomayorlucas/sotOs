@@ -4,7 +4,7 @@
   --accent: #f0883e; --ok: #3fb950; --warn: #d29922; --bad: #f85149; --blue: #58a6ff;
   --mono: ui-monospace, "DejaVu Sans Mono", Menlo, Consolas, monospace;
 }
-* { box-sizing: border-box; }
+* { box-sizing: border-box; scroll-margin-top: 70px; }    /* lo que se trae a la vista no queda debajo de la cabecera fija */
 body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.45 system-ui, "DejaVu Sans", sans-serif; }
 header { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between;
   padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); position: sticky; top: 0; z-index: 2; }
@@ -49,6 +49,9 @@ button:disabled { opacity: .45; cursor: default; }
 .seg button:first-child { border-radius: 5px 0 0 5px; margin-left: 0; }
 .seg button:last-child { border-radius: 0 5px 5px 0; }
 .two { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 18px; }
+.two > div { min-width: 0; }
+.caps { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 2fr); gap: 18px; }
+#maps td:last-child { white-space: normal; }
 .counters { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; margin: 8px 0; }
 .counters div { background: var(--panel); border: 1px solid var(--line); border-radius: 5px; padding: 5px 9px; }
 .counters dt { color: var(--dim); font-size: 12px; }

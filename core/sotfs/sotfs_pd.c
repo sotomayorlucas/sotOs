@@ -1185,7 +1185,7 @@ static void export_flush(void)
         sot_ring_write(&web_ring, export_line, export_len);
     } else {
         export_line[export_len] = 0;
-        EXPORT("%s", export_line);
+        sddf_dprintf("%s", export_line);
     }
     export_len = 0;
 }
