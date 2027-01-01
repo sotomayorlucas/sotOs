@@ -1176,6 +1176,75 @@ plano de Z Server es el mismo.
   llegó a 9,8 GB. `tests/cbmc/run.py` ya limitaba cada caso a 2 GB; lo que
   faltaba era no correrlo nunca por fuera de él.
 
+### 7.18 v1.5.0: sotWeb
+
+**Qué cambió.**
+
+| Antes (v1.4.0) | Ahora |
+|---|---|
+| el operador tenía `sotsh` y `mercury-ui`, en la pantalla de la máquina | además un panel web, en el puerto 9090 de la dirección de producción (`127.0.0.1:59090` en QEMU) |
+| de la red solo se llegaba a `mercury_gate` | también a `sot_web`, que le puede pedir cinco cosas a `sotsh_orch`. Está cerrado hasta `web token` |
+| `check_sdf.py`: 23 invariantes; 120, 91 y 12 defectos plantados | 24; 136, 107 y 12. I2, I7, I16 e I23 nombran a `sot_web` |
+| 43 PDs (36 en RISC-V) | 44 (37) |
+| `sotsh` no podía reiniciar `z_wm` | `zwm restart`; y `web token`, `web off`, `web status` |
+| sotTrace: sus últimos registros estaban solo en la memoria de `sot_trace` | además los publica en una página de solo lectura (`mr_trace_tail`), que lee `sot_web` |
+| `trace export` salía por el serie | también hacia el panel (`trace export web`), con los mismos renglones y la misma firma |
+| 3 clases de evento de `sotsh_orch` en sotTrace | 6: se suman `WEB-ACCION`, `WEB-RECHAZADA` y `WEB-SIN-TOKEN`; y `WM-REINICIO`, de `z_core` |
+| lwIP: un puerto de escucha por slot | uno más, con su parte de cada fondo de memoria sumada a la de los slots |
+
+**Qué no cambió.** Los formatos congelados (`tests/check_frozen_contracts.py`):
+los cuatro tipos de evento son números nuevos al final, y el paquete forense es
+el mismo. LucAs sigue en 17 llamadas y dAVE en 27 funciones. El camino de un
+mensaje a un slot no toca nada de esto. El perfil sin escritorio no tiene
+panel.
+
+**Decisiones que conviene conocer.**
+
+- *El que lee la red no tiene autoridad, y el que tiene autoridad no lee la
+  red.* `sot_web` manda doce bytes con un número de acción; la orden la arma
+  `sotsh_orch` con una tabla. No viaja texto: no hay comando que inyectar.
+- *El token no está en `sot_web`.* Le llega su hash. Igual lo ve pasar en cada
+  pedido, y lo dice la sección 6: un `sot_web` comprometido no necesita token.
+- *El panel arranca cerrado.* La consigna pedía un token generado en el
+  arranque y visible solo en `sotsh`. Se fue un paso más: hasta que el operador
+  no lo pide, `sot_web` no tiene contra qué comparar y no atiende.
+- *Sin TLS.* Un panel de administración por HTTP en claro es un límite serio, y
+  está dicho primero en la sección 6. La alternativa era sumar una biblioteca
+  de criptografía de terceros, entera, al único PD del operador que lee bytes
+  de la red.
+- *El mapa de capacidades se genera del SDF en el armado* y viaja en el ELF. No
+  se mide en ejecución: en Microkit no hay a quién preguntarle.
+- *Cada acción se comprueba por la red.* La prueba no le cree al panel que el
+  slot quedó en solo lectura: le escribe al slot y mira que no pase.
+- *El paquete forense usa el mismo formato, byte por byte*, para que lo lea la
+  herramienta que ya existía.
+
+**Defectos propios que aparecieron.**
+
+- *`check_sdf.py` falló apenas se agregó el PD*, como tenía que fallar: "hay un
+  camino de la red a un slot que no pasa por `mercury_gate`". No se relajó la
+  invariante para que pasara: se la reescribió diciendo cuál es el segundo
+  camino, y se agregó la I24 para acotarlo.
+- *El primer arranque no abría el puerto*: lwIP tenía lugar para un puerto de
+  escucha por slot, exacto. De ahí salió darle al panel su parte de cada fondo,
+  para que una descarga larga no le saque memoria a la respuesta de un slot.
+- *Tres defectos plantados que la prueba del parser no veía.* Dos eran cambios
+  que otra regla tapaba (se quitó una comprobación redundante); el tercero, el
+  largo máximo de una ruta, no tenía un caso justo en el límite.
+- *`net_stack` le devolvía "todo bien" a lwIP después de abortar una conexión
+  que no se había podido cerrar.* Es un camino raro (hace falta que falte
+  memoria justo al cerrar), y estaba desde v0.2 en el camino de los slots. Se
+  vio al repasar a mano el código nuevo del puerto de gestión, que repetía el
+  patrón. Los dos devuelven ahora lo que lwIP pide. Ninguna prueba lo ejercita.
+- *Dos cosas que solo un navegador de verdad mostró.* La página pedía un ícono
+  que no existe (un 404 en cada carga), y cuando el operador cerraba el panel
+  con `web off` seguía mostrando el último estado en vez de volver al aviso.
+  La prueba por HTTP a mano no podía ver ninguna de las dos; salieron la
+  primera vez que corrió la del navegador.
+- *Dos esperas fijas en pruebas viejas* (`sotdb_faults_qemu.py` y
+  `nanovm_apps_qemu.py`) fallaron con la máquina ocupada al cerrar v1.4. Ahora
+  esperan lo que tienen que ver.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
