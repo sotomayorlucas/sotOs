@@ -63,6 +63,8 @@ run "cargador de invitados con el invitado DNP3 (host)" $B/host/loader_test $B/g
 run "el invitado DNP3 (opendnp3 sin modificar) es un binario Linux: corre en la emulacion de usuario de QEMU, dentro de las 17 llamadas" python3 tests/dnp3_guest_on_linux.py
 run "el invitado RESP (hiredis sin modificar) es un binario Linux: corre en la emulacion de usuario de QEMU, dentro de las 17 llamadas" python3 tests/resp_guest_on_linux.py
 run "cargador de invitados con el invitado RESP (host)" $B/host/loader_test $B/guest/kv_server.elf
+run "el invitado HTTP es un binario Linux: corre en la emulacion de usuario de QEMU, contesta dentro del contrato de salida y dentro de las 17 llamadas" python3 tests/http_guest_on_linux.py
+run "cargador de invitados con el invitado HTTP (host)" $B/host/loader_test $B/guest/http_server.elf
 run "wayland_bridge: traduccion, pools y copia de pixeles (host)" $B/host/bridge_test
 run "el mapa de teclado del puente es xkb valido (libxkbcommon del host)" skippable python3 tests/wl_keymap_check.py
 run "el cliente Wayland es un cliente Linux: socket, SCM_RIGHTS y memfd reales" python3 tests/wl_client_on_linux.py

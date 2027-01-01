@@ -408,6 +408,15 @@ KV_OBJ := $(patsubst %,$(B)/guest/%.o,hiredis/read hiredis/sds resp/kv_server re
 $(B)/guest/kv_server.elf: $(KV_OBJ) $(GUEST)/link.ld
 	$(Q)$(LD) -static --gc-sections -T $(GUEST)/link.ld $(KV_OBJ) -o $@
 
+# Sexto programa Linux (v1.3): un servidor HTTP/1.1 mínimo, nuestro, para el slot que hable HTTP.
+# Sin bibliotecas de terceros: la libc mínima y nada más.
+$(B)/guest/http/%.o: $(GUEST)/http/%.c $(B)/guest/.libmodbus-ok
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(GCFLAGS) -Wall -Wextra -I$(GUEST) -c -o $@ $<
+HTTP_GUEST_OBJ := $(patsubst %,$(B)/guest/%.o,http/http_server linux_libc crt0)
+$(B)/guest/http_server.elf: $(HTTP_GUEST_OBJ) $(GUEST)/link.ld
+	$(Q)$(LD) -static -T $(GUEST)/link.ld $(HTTP_GUEST_OBJ) -o $@
+
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
@@ -725,7 +734,7 @@ $(HTTP_TEST): tests/host/http_wire_test.c $(HTTP_WIRE_C) mercury/http/http_wire.
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Imercury/http -Imercury/gate -Icore/ipc_contracts/include -I$(B)/gen \
 	    -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/http_wire_test $(B)/host/http_vectors.txt
+host-tests: $(B)/host/http_wire_test $(B)/host/http_vectors.txt $(B)/guest/http_server.elf
 # sotFS: el mismo WAL del PD contra un archivo, con cortes, bits cambiados y disco lleno.
 SOTFS_SRC := core/sotfs/sotfs.c core/sotfs/crc64.c
 $(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) core/sotfs/sotfs.h core/sotfs/crc64.h
