@@ -54,7 +54,7 @@ run "Z Server: superficies, escena, politica de ventanas, reinicio de z-wm, port
 run "slots senuelo: la huella de red de cada perfil, la demora de sus respuestas y las excepciones del equipo que aparentan (host)" $B/host/persona_test
 run "slots senuelo: 18 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/persona_mutants.py
 run "sotTrace: numerar, encadenar, atender a las fuentes por turno y decir lo que se pierde (host)" $B/host/trace_test
-run "sotTrace: 15 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/trace_mutants.py
+run "sotTrace: 16 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/trace_mutants.py
 run "compositor: clics, arrastre, buffers y marcos; desde v1.4 repartos del mosaico y tamaño (host)" $B/host/compositor_test
 run "Z Server v2: 27 defectos plantados en el mosaico y el tamaño, que las dos pruebas anteriores tienen que ver" python3 tests/zwm_mutants.py
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf

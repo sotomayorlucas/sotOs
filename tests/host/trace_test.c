@@ -109,6 +109,8 @@ static void test_order_and_chain(void)
     CHECK(trace_recent(&t, 2, 8, recent) == 2 && recent[0]->ev.kind == SOT_MEV_SHADOW_I && recent[1]->ev.kind == SOT_MEV_REJECT,
           "y solo los de un slot");
     CHECK(trace_recent(&t, 4, 8, recent) == 0, "un slot sin registros no tiene ninguno");
+    CHECK(trace_recent(&t, 256 + 2, 8, recent) == 0 && trace_recent(&t, 0x10002, 8, recent) == 0,
+          "un slot que no existe (258) no es el 2: no se lo toma por su resto");
     emit(gate, SOT_MEV_PROFILE, 2, 0);
     CHECK(trace_next(&t, &r) && trace_recent(&t, 2, 8, recent) == 2 && trace_recent(&t, -1, 1, recent) == 1 && recent[0]->ev.kind == SOT_MEV_PROFILE,
           "el cambio de perfil queda registrado, y no es de ningun slot aunque su evento traiga un numero");
