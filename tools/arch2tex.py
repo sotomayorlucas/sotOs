@@ -36,7 +36,10 @@ def escape(text):
 
 def code(text):
     """Código en línea: se puede cortar después de una barra o de un guion bajo."""
-    out = escape(text).replace('/', r'/\allowbreak{}').replace(r'\_', r'\_\allowbreak{}')
+    # Un nombre largo en CamelCase (GetEnvironmentVariableA) se puede cortar antes de una mayúscula:
+    # si no, tres seguidos en un renglón se salen del margen.
+    text = re.sub(r'[A-Za-z0-9]{16,}', lambda m: re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '\x00', m.group(0)), text)
+    out = escape(text).replace('/', r'/\allowbreak{}').replace(r'\_', r'\_\allowbreak{}').replace('\x00', r'\allowbreak{}')
     return r'\cod{' + out + '}'
 
 
@@ -336,12 +339,12 @@ FIG_SYSTEM = r'''\begin{figure}[H]\centering
   \draw[fl] (term) -- node[et,right]{ventanas} (zc);
   \draw[fl] (mui.south) |- ([yshift=2mm]zc.west);
   \draw[fl,<->] (zc) -- (hw);
-  \draw[fld] (slots.south) |- node[et,pos=0.75,above]{ventanas de los slots 0, 1 y 2} (zc.east);
+  \draw[fld] (slots.west|-zc.east) -- node[et,above]{ventanas de los slots 0, 1 y 2} (zc.east);
 \end{tikzpicture}}
 \caption{El sistema en v1.4 (AArch64). Cada caja es un \emph{protection domain} de Microkit, o un grupo de ellos; $\supset$ señala
 a un hijo que solo conoce a su padre. Las flechas son canales y memoria compartida del plano del sistema: no hay otros caminos.
 \cod{sot\_trace} lee, en solo lectura, las páginas de eventos de \cod{mercury\_gate}, \cod{mercury\_shadow}, \cod{z\_core} y
-\cod{sotsh\_orch} (no se dibujan: no son canales), y no tiene canal hacia ninguno. En RISC-V faltan los slots 1 y 4.}
+\cod{sotsh\_orch} (no se dibujan: no son canales), y no tiene canal hacia ninguno. En RISC-V faltan los slots 1, 4 y 6.}
 \end{figure}
 '''
 
