@@ -1,0 +1,1085 @@
+% sotOs 1.2 "Clementina" · arquitectura del sistema, con diagramas.
+% GENERADO por tools/arch2tex.py desde docs/ARCHITECTURE.md: no se edita a mano. Para cambiar el texto se
+% cambia el Markdown y se vuelve a generar; los tres diagramas y la portada están en el generador.
+% Compilar:  cd docs/architecture && latexmk -pdf sotos-arquitectura.tex   (o dos pasadas de pdflatex)
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage[spanish,es-noquoting,es-tabla,es-noshorthands]{babel}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage[a4paper,margin=2.3cm,headheight=14pt]{geometry}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs,tabularx,array,longtable,ragged2e}
+\usepackage{enumitem}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{fancyvrb}
+\usepackage{pmboxdraw}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,calc,backgrounds,babel}
+\usepackage[colorlinks=true,linkcolor=acento,urlcolor=acento,citecolor=acento]{hyperref}
+
+% ---- paleta: un acento, grises, y dos colores con significado fijo en todo el documento
+\definecolor{acento}{HTML}{1F4E79}      % estructura, la frontera
+\definecolor{tinta}{HTML}{1B1F24}
+\definecolor{gris}{HTML}{6B7280}
+\definecolor{fondo}{HTML}{F3F5F8}
+\definecolor{borde}{HTML}{9AA5B1}
+\definecolor{verdad}{HTML}{1E6B4F}      % lo que es del operador
+\definecolor{fverdad}{HTML}{E4F2EC}
+\definecolor{engano}{HTML}{A34A1B}      % lo que no es de confianza: la red, un slot, un invitado
+\definecolor{fengano}{HTML}{FAECE3}
+\definecolor{fkernel}{HTML}{DCE7F3}
+\definecolor{faviso}{HTML}{FFF6DB}
+
+\color{tinta}
+\setlength{\parskip}{0.45em}
+\setlength{\parindent}{0pt}
+\setlist{itemsep=0.15em,topsep=0.3em,leftmargin=1.4em}
+\captionsetup{font=small,labelfont={bf,color=acento},skip=6pt}
+\titleformat{\section}{\Large\bfseries\color{acento}}{\thesection}{0.7em}{}
+\titleformat{\subsection}{\large\bfseries\color{tinta}}{\thesubsection}{0.6em}{}
+\pagestyle{fancy}\fancyhf{}
+\fancyhead[L]{\small\color{gris}sotOs 1.2 · arquitectura}
+\fancyhead[R]{\small\color{gris}\nouppercase{\leftmark}}
+\fancyfoot[C]{\small\color{gris}\thepage}
+\renewcommand{\headrulewidth}{0.3pt}
+\emergencystretch=2.5em
+
+\newcommand{\cod}[1]{\texttt{\small #1}}
+\newcommand{\ruta}[1]{\texttt{\small\color{acento}#1}}
+\newcommand{\fuente}[1]{{\small\color{gris}#1}\par}
+
+% ---- estilos de diagrama
+\tikzset{
+  >={Stealth[length=2.2mm]},
+  caja/.style={draw=borde,fill=fondo,rounded corners=2pt,align=center,font=\small,inner sep=5pt,minimum height=8mm},
+  kern/.style={caja,draw=acento,fill=fkernel},
+  op/.style={caja,draw=verdad,fill=fverdad},
+  inv/.style={caja,draw=engano,fill=fengano},
+  rot/.style={font=\scriptsize\color{gris},align=center},
+  et/.style={rot,fill=white,inner sep=1.5pt},
+  fl/.style={->,draw=tinta,line width=0.5pt},
+  fld/.style={->,draw=gris,dashed,line width=0.5pt},
+  grupo/.style={draw=borde,dashed,rounded corners=3pt,inner sep=7pt},
+}
+
+\begin{document}
+
+\begin{titlepage}
+\vspace*{3cm}
+{\color{acento}\rule{\linewidth}{1.2pt}}\\[0.6cm]
+{\Huge\bfseries sotOs 1.2 «Clementina»}\\[0.25cm]
+{\LARGE Arquitectura del sistema}\\[0.5cm]
+{\large\color{gris}seL4 sin modificar · Microkit · una frontera que entiende el protocolo de lo que confina}\\[0.6cm]
+{\color{acento}\rule{\linewidth}{1.2pt}}
+
+\vfill
+\begin{tabular}{@{}lp{11.6cm}@{}}
+\textbf{Corte del árbol} & 2026-12-31 · el sistema en el commit \cod{8dd86802} \\
+\textbf{Plataforma} & QEMU \cod{virt}, en AArch64 y en RISC-V de 64 bits (\cod{rv64gc}) \\
+\textbf{Lenguaje} & C11 sin biblioteca (los PDs), Rust \cod{no\_std} (sotDB), Python (pruebas y herramientas) \\
+\textbf{Alcance} & lo que el código hace hoy; la sección 6 dice qué está verificado y qué no \\
+\textbf{Fuente} & generado desde \ruta{docs/ARCHITECTURE.md}, que es donde se corrige \\
+\end{tabular}
+
+\vspace{1.2cm}
+{\small\color{gris}Un comentario del sistema para leerlo con el código al lado: cada sección dice qué archivo abrir.
+Donde el documento afirma que algo está verificado dice con qué herramienta y con qué cotas; donde no se probó, lo dice.
+Las figuras 1, 3 y 6 se dibujaron para esta versión en PDF; las otras dos son las del texto original.}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+Un comentario del sistema para leerlo con el código al lado. Cada sección dice qué archivo abrir. Lo que está hecho y lo que no está marcado como tal; la lista completa de pendientes está en \ruta{MIGRATION\_\allowbreak{}REPORT.md}.
+
+
+% ==========================================================================================
+\section{La tesis en una página}
+sotOs ejecuta código que no se puede arreglar (un servidor industrial viejo, un binario del que no hay fuente, una muestra hostil) de forma que lo único que ese código puede decirle al mundo, y lo único que el mundo puede decirle a él, son mensajes que pertenecen a un lenguaje escrito de antemano.
+
+Eso son dos mecanismos distintos, y la tesis es que hacen falta los dos:
+
+\begin{itemize}
+\item \textbf{Aislamiento.} Un programa confinado no tiene ningún camino hacia afuera que no esté dibujado. Lo da seL4 a través de Microkit: los caminos son las capacidades, y las capacidades salen de un archivo (\ruta{system/\allowbreak{}clementina.system}).
+\item \textbf{Gobernanza de la frontera.} Por el único camino dibujado solo pasan mensajes que un reconocedor aceptó. Lo da Mercury: contratos escritos en \cod{comic}, reconocedores generados, cápsulas que atestiguan qué contrato pasó cada mensaje, y un auditor que compara lo que acepta el contrato con lo que aceptaría el código legado.
+\end{itemize}
+
+El aislamiento sin gobernanza deja al legado hablando un protocolo crudo con un atacante. La gobernanza sin aislamiento es un filtro que se puede rodear. "Confinamiento semántico verificado" es el nombre de la combinación. \emph{Verificado} describe a dónde apunta el proyecto, no su estado: la sección 6 dice exactamente qué está probado hoy, y es poco.
+
+Hardening de código legado, deception y auditoría diferencial no son tres sistemas. Son la misma topología con otra decisión en un solo punto: qué hace el gate con un mensaje rechazado (cortar, o contestar un señuelo) y qué hace Shadow Twin con la muestra.
+
+Desde v0.3 hay una cuarta pieza, que no cambia la tesis pero la hace auditable después de los hechos: lo que la frontera decidió y lo que el auditor encontró quedan en disco (sección 3.8).
+
+Desde v0.4 la frontera gobierna dos protocolos a la vez, Modbus/TCP y DNP3, cada uno en sus slots. Es la prueba de que la tesis no estaba hecha a medida de un protocolo: el gate no cambió de forma, cambió una fila de una tabla (sección 3.9).
+
+Desde v0.5 el mismo sistema se construye para dos arquitecturas, AArch64 y RISC-V de 64 bits (\cod{rv64gc}), desde el mismo árbol. Tampoco cambia la tesis: muestra que no dependía de una máquina. Lo que depende de la arquitectura quedó en pocos archivos, con nombre, y el resto no la nombra (sección 9).
+
+
+% ==========================================================================================
+\section{El sistema como grafo}
+Microkit arma un sistema estático: un conjunto fijo de \emph{protection domains} (PDs), regiones de memoria y canales de notificación. No hay \cod{fork}, no hay cargador, no hay nombres globales. Lo que sigue es todo el sistema, tal como es en AArch64 desde v0.4; en RISC-V es el mismo grafo sin el slot 1 (sección 9).
+
+\begin{figure}[H]\centering
+\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{%
+\begin{tikzpicture}[node distance=5mm and 7mm]
+  % la red: no confiable
+  \node[inv] (qnet) {QEMU\\virtio-net};
+  \node[inv,right=of qnet] (pipe) {\cod{virtio\_net\_drv}\\\cod{net\_virt\_rx/tx}, \cod{net\_copy}};
+  \node[inv,right=of pipe] (stack) {\cod{net\_stack}\\lwIP · reloj};
+  \begin{scope}[on background layer]\node[grupo,draw=engano,fit=(qnet)(pipe)(stack),label={[rot,text=engano]above:no confiable}] (red) {};\end{scope}
+  % la frontera
+  \node[kern,below=11mm of stack,minimum width=44mm,minimum height=17mm] (gate) {\textbf{\cod{mercury\_gate}}\\delimita · contrato · atenúa\\una fila por slot};
+  % los slots
+  \node[caja,right=17mm of gate,yshift=22mm,minimum width=52mm] (s0) {slot 0 · \cod{lucas\_slot\_0} $\supset$ \cod{sotbox\_0}\\Modbus/TCP \cod{:502}};
+  \node[caja,below=2mm of s0,minimum width=52mm] (s1) {slot 1 · \cod{sothyper\_vmm\_0} $\supset$ VM\\un Linux entero \cod{:5020}};
+  \node[caja,below=2mm of s1,minimum width=52mm] (s2) {slot 2 · \cod{lucas\_slot\_2} $\supset$ \cod{sotbox\_2}\\DNP3 \cod{:20000}};
+  \node[caja,below=2mm of s2,minimum width=52mm] (s3) {slot 3 · \cod{lucas\_slot\_3} $\supset$ \cod{sotbox\_3}\\RESP \cod{:6379}};
+  \node[caja,below=2mm of s3,minimum width=52mm] (s4) {slot 4 · \cod{dave\_slot\_4} $\supset$ \cod{sotbox\_4}\\un \cod{.exe} de Windows \cod{:5030}};
+  \begin{scope}[on background layer]\node[grupo,fit=(s0)(s4),label={[rot]above:slots: ninguno ve a otro}] (slots) {};\end{scope}
+  % auditoría y evidencia
+  \node[caja,left=14mm of gate,yshift=6mm,minimum width=40mm] (shadow) {\cod{mercury\_shadow}\\gemelos de los slots 0, 2 y 3};
+  \node[caja,below=4mm of shadow,minimum width=40mm] (fs) {\cod{sotfs} · sotDB\\$\rightarrow$ \cod{virtio\_blk\_drv}};
+  % el operador
+  \node[op,below=16mm of gate,minimum width=30mm] (orch) {\cod{sotsh\_orch}\\consola de control};
+  \node[op,left=of orch] (term) {\cod{sotos\_term}};
+  \node[op,left=of term] (mui) {\cod{mercury\_ui}\\\cod{sot\_launcher}};
+  \node[kern,below=9mm of term,minimum width=62mm] (zc) {\textbf{Z Server}: \cod{z\_core} $\supset$ \cod{z\_wm}, y \cod{z\_tick}\\compone, valida y entrega la entrada};
+  \node[caja,below=6mm of zc] (hw) {\cod{virtio\_gpu\_drv} · \cod{virtio\_input\_drv}: pantalla, teclado y puntero};
+  \begin{scope}[on background layer]\node[grupo,draw=verdad,fit=(mui)(term)(orch),label={[rot,text=verdad]above left:operador}] (oper) {};\end{scope}
+  % flechas
+  \draw[fl] (qnet) -- (pipe); \draw[fl] (pipe) -- (stack);
+  \draw[fl,<->] (stack) -- node[et,right]{bytes TCP} (gate);
+  \draw[fl,<->] (gate.east) -- node[et,above]{cápsulas} (slots.west);
+  \draw[fl] (gate.west|-shadow) -- node[et,above]{tap} (shadow.east);
+  \draw[fl] (gate.west|-fs) -- node[et,below]{evidencia} (fs.east);
+  \draw[fl] (orch) -- node[et,right]{control} (gate);
+  \draw[fl,<->] (term) -- (orch);
+  \draw[fl] (term) -- node[et,right]{ventanas} (zc);
+  \draw[fl] (mui.south) |- ([yshift=2mm]zc.west);
+  \draw[fl,<->] (zc) -- (hw);
+  \draw[fld] (slots.south) |- node[et,pos=0.75,above]{ventanas de los slots 0, 1 y 2} (zc.east);
+\end{tikzpicture}}
+\caption{El sistema en v1.2 (AArch64). Cada caja es un \emph{protection domain} de Microkit, o un grupo de ellos; $\supset$ señala
+a un hijo que solo conoce a su padre. Las flechas son canales y memoria compartida del plano del sistema: no hay otros caminos.
+En RISC-V faltan los slots 1 y 4.}
+\end{figure}
+
+\begin{SaveVerbatim}{dibujoa}
+                    ┌──────────────── no confiable ───────────────┐
+ QEMU virtio-net ── virtio_net_drv ── net_virt_rx/tx ── net_copy ── net_stack (lwIP)
+                                                                        │ bytes TCP (:502, :5020, :20000, :6379)
+                                              ┌─────────────────────────v────────┐
+                                              │           mercury_gate           │    tap (slots 0, 2 y 3)
+              mercury_ui <── estado, eventos ─┤  delimita · contrato · atenúa    ├──────────────────> mercury_shadow <─ tick ─ shadow_tick
+              (solo lectura)                  │  una fila por slot: protocolo,   │<── veredictos ──────┘  │ cápsulas     │ cápsulas
+       sotfs <── evidencia (eventos, .mrepro) ┤  anillos, clave, secuencia,      │                        v              v
+         │                                    │  atenuación, cupo, señuelos      │              twin_slot_0 (LucAs)  twin_slot_2 (LucAs)
+   virtio_blk_drv ── QEMU virtio-blk          └───┬───────────────┬───────────┬──┘              └─ twinbox_0         └─ twinbox_2
+   (sDDF)            (el disco)   cápsulas (enlace 0) ^ bytes     │ ^ (enlace 1)   │ ^ (enlace 2)
+                                                  v │             v │            v │
+                             SLOT 0   lucas_slot_0 (ABI Linux)   sothyper_vmm_0 (VMM)   lucas_slot_2 (ABI Linux)   SLOT 2
+                             Modbus     └─ sotbox_0     SLOT 1     └─ sotbox_nanovm_0     └─ sotbox_2               DNP3
+                                           (un proceso  Modbus        (VM: un Linux entero;  (un proceso Linux:
+                                            Linux)                     servidor Modbus,        opendnp3 2.0.1)
+                                                                       wl_proxy, wl_demo)
+
+ sotos_term <─ bytes ─> sotsh_orch ── control ──> mercury_gate, mercury_shadow, lucas_slot_0, sothyper_vmm_0, lucas_slot_2, sotfs
+      │                     ^  ^                   (y la consola del invitado de la nanoVM)
+      │ ventana             │  └── EXEC ── sot_launcher
+      v                     │
+  compositor <── ventanas ── sotos_term, mercury_ui, sot_launcher            (canales de operador, 10..19)
+      │  ^              └─── lucas_slot_0 y lucas_slot_2 (sus terminales),   (canales de sotBox, 20..29)
+      │  │                    sothyper_vmm_0 (las ventanas del cliente Wayland del invitado, por wayland_bridge)
+      │  └── teclas y puntero ── virtio_input_drv ── QEMU virtio-keyboard, virtio-tablet
+      └── framebuffer ── virtio_gpu_drv ── QEMU virtio-gpu
+\end{SaveVerbatim}
+\begin{figure}[H]\centering
+\resizebox{\linewidth}{!}{\BUseVerbatim{dibujoa}}
+\caption{El dibujo de texto del original: el sistema como era en v0.4, que es el que comentan los párrafos que siguen. La figura anterior muestra lo que se agregó después.}
+\end{figure}
+
+El dibujo es el de v0.4. Desde v0.8 hay un slot más, que no entra en él y es como el 2 sin su ventana: \textbf{slot 3}, \cod{lucas\_\allowbreak{}slot\_\allowbreak{}3} + \cod{sotbox\_\allowbreak{}3} (RESP, por \cod{:6379}), con su gemelo \cod{twin\_\allowbreak{}slot\_\allowbreak{}3} + \cod{twinbox\_\allowbreak{}3}. No es vecino del compositor. Y desde v0.9, otro sin ventana ni gemelo: \textbf{slot 4}, \cod{dave\_\allowbreak{}slot\_\allowbreak{}4} + \cod{sotbox\_\allowbreak{}4}, un programa de Windows sobre dAVE (Modbus/TCP, por \cod{:5030}), solo en aarch64. El VMM del slot 1 tiene ahora tres enlaces iguales con el compositor, uno por cliente Wayland del invitado.
+
+Desde v1.1 lo que el dibujo llama \cod{compositor} son dos PDs, \textbf{\cod{z\_\allowbreak{}core}} (el mecanismo: compone, valida, entrega la entrada) y \textbf{\cod{z\_\allowbreak{}wm}} (la política de ventanas, que no ve un píxel), más \cod{z\_\allowbreak{}tick}, el tic del watchdog de \cod{z\_\allowbreak{}wm}: es Z Server, en la sección 3.15. Donde este documento dice "el compositor" en versiones anteriores, hoy es \cod{z\_\allowbreak{}core}.
+
+35 PDs y una máquina virtual. De terceros y sin modificar: \cod{timer\_\allowbreak{}driver}, \cod{virtio\_\allowbreak{}net\_\allowbreak{}drv}, \cod{net\_\allowbreak{}virt\_\allowbreak{}rx}, \cod{net\_\allowbreak{}virt\_\allowbreak{}tx}, \cod{net\_\allowbreak{}copy}, \cod{virtio\_\allowbreak{}gpu\_\allowbreak{}drv} y \cod{virtio\_\allowbreak{}blk\_\allowbreak{}drv} (sDDF 0.7.0), lwIP dentro de \cod{net\_\allowbreak{}stack} y otra vez dentro de \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0}, libvmm dentro de \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0}, el kernel Linux y el rootfs del invitado, libmodbus dentro de los programas Modbus, opendnp3 dentro del programa DNP3 y el lector de hiredis dentro del programa RESP. El resto es de este repositorio. Los cuatro PDs nuevos de v0.4 son \cod{lucas\_\allowbreak{}slot\_\allowbreak{}2} y \cod{sotbox\_\allowbreak{}2} (el slot DNP3) y \cod{twin\_\allowbreak{}slot\_\allowbreak{}2} y \cod{twinbox\_\allowbreak{}2} (su gemelo); los de v0.3 fueron \cod{virtio\_\allowbreak{}blk\_\allowbreak{}drv}, \cod{sotfs} y \cod{shadow\_\allowbreak{}tick}.
+
+Cosas para mirar en el dibujo, porque son las que sostienen todo:
+
+\begin{enumerate}
+\item \textbf{\cod{sotbox\_\allowbreak{}0} y \cod{sotbox\_\allowbreak{}nanovm\_\allowbreak{}0} no tienen ninguna flecha salvo a su padre.} Uno es hijo de \cod{lucas\_\allowbreak{}slot\_\allowbreak{}0}, la otra es la VM de \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0}; su única memoria es la propia y no tienen canales.
+\item \textbf{Entre \cod{net\_\allowbreak{}stack} y un slot no hay flecha.} Solo se llega pasando por \cod{mercury\_\allowbreak{}gate}. Vale para los cinco slots y para lo que tienen adentro.
+\item \textbf{Entre dos slots no hay flecha.} Ningún par comparte una región ni un canal. Lo único que tienen en común son los tres PDs que los gobiernan o los muestran: \cod{mercury\_\allowbreak{}gate}, \cod{sotsh\_\allowbreak{}orch} y el compositor.
+\item \textbf{El teclado, el puntero y el framebuffer solo tocan al compositor.} Ningún slot ni invitado los ve.
+\item \textbf{El slot 1 no tiene reloj.} El único reloj del sistema es de \cod{net\_\allowbreak{}stack}; dárselo al VMM pondría un PD en común entre el slot y el lado no confiable. Por la misma razón Shadow Twin tampoco lo usa: su watchdog cuenta los ticks de \cod{shadow\_\allowbreak{}tick}, un PD sin dispositivo ni memoria compartida cuyo período de planificación hace de reloj (sección 3.6).
+\item \textbf{Al disco solo llega \cod{sotfs}, y a \cod{sotfs} solo llegan tres PDs.} \cod{virtio\_\allowbreak{}blk\_\allowbreak{}drv} no tiene más vecino que \cod{sotfs}. \cod{sotfs} habla con el driver, con \cod{mercury\_\allowbreak{}gate} (que le manda evidencia por un anillo que solo el gate escribe) y con \cod{sotsh\_\allowbreak{}orch} (que le pregunta). Ningún slot, ni su invitado, ni el gemelo, ni la red, ni el escritorio, ni \cod{mercury\_\allowbreak{}shadow} tienen camino al disco que no pase por uno de esos. Desde v0.6 \cod{sotfs} aloja además el motor de sotDB (sección 3.8): el grafo no cambió, y como ahora espera al disco mirando la cola, una invariante nueva fija cómo se lo planifica (I20: por debajo del driver, del gate y de la red).
+\item \textbf{Un gemelo no tiene más mundo que \cod{mercury\_\allowbreak{}shadow}.} \cod{twin\_\allowbreak{}slot\_\allowbreak{}0}, \cod{twin\_\allowbreak{}slot\_\allowbreak{}2} y \cod{twin\_\allowbreak{}slot\_\allowbreak{}3} corren el mismo ELF que el slot que imitan, y no comparten nada con él, ni entre sí, ni con la red, ni con el escritorio. Lo que el gemelo "recibe de la red" es una copia que le arma Shadow Twin.
+\end{enumerate}
+
+No son afirmaciones de este documento: \ruta{tests/\allowbreak{}check\_\allowbreak{}sdf.py} las comprueba sobre el SDF en cada corrida (invariantes I1 a I20), junto con 60 defectos plantados que tiene que detectar.
+
+\textbf{Los slots como tabla.} \cod{mercury\_\allowbreak{}gate} gobierna una tabla estática de slots, no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su enlace de cápsulas (semilla Ed25519 propia y contador de secuencia propio), su máscara de atenuación, su cupo de conexiones, su tabla de señuelos, el puerto TCP que se le enruta (\ruta{layout.h}) y, desde v0.4, \textbf{su protocolo} (\ruta{proto.h}):
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.138\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.263\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.207\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.194\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.198\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{} & \textbf{slot 0} & \textbf{slot 1} & \textbf{slot 2} & \textbf{slot 3} \\ \midrule \endhead
+Qué hay adentro & un proceso Linux sobre LucAs (Nivel 2) & un Linux entero en una nanoVM de sotHyper (Nivel 3) & otro proceso Linux sobre LucAs (Nivel 2) & otro más (Nivel 2) \\
+El código legado & libmodbus 3.1.10 & libmodbus 3.1.10, dentro del invitado & opendnp3 2.0.1 & el lector de hiredis 0.14.1 \\
+Protocolo y contratos & Modbus/TCP: \cod{modbus.tcp.request}, \cod{modbus.tcp.response} & los mismos & DNP3: \cod{dnp3.request}, \cod{dnp3.response}, detrás de la etapa de enlace & RESP: \cod{resp.request}, \cod{resp.reply}, detrás de la etapa de los largos \\
+PDs & \cod{lucas\_\allowbreak{}slot\_\allowbreak{}0} + \cod{sotbox\_\allowbreak{}0} & \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0} + VM \cod{sotbox\_\allowbreak{}nanovm\_\allowbreak{}0} & \cod{lucas\_\allowbreak{}slot\_\allowbreak{}2} + \cod{sotbox\_\allowbreak{}2} & \cod{lucas\_\allowbreak{}slot\_\allowbreak{}3} + \cod{sotbox\_\allowbreak{}3} \\
+Puerto & \cod{:502} & \cod{:5020} & \cod{:20000} & \cod{:6379} \\
+Ventana & una terminal que dibuja LucAs & las del cliente Wayland del invitado & una terminal que dibuja LucAs & ninguna \\
+Shadow Twin & sí (\cod{twin\_\allowbreak{}slot\_\allowbreak{}0}) & no & sí (\cod{twin\_\allowbreak{}slot\_\allowbreak{}2}) & sí (\cod{twin\_\allowbreak{}slot\_\allowbreak{}3}) \\
+Cupo de conexiones & 4, propias & 4, propias & 4, propias & 4, propias \\
+Sesión (v0.8) & cada mensaje solo & cada mensaje solo & seleccionar antes de operar & de a un pedido, y respuesta de su clase \\
+En deception aparenta & un controlador de bombeo & un medidor de energía & la celda de un alimentador de una subestación & el caché de sesiones de una aplicación web \\
+Clase (v1.2, sección 3.16) & producción & producción & producción & señuelo: por la red se muestra como un servidor Linux \\
+\bottomrule
+\end{longtable}}
+
+La conexión se enruta una sola vez, al abrirse, por el puerto local que informa \cod{net\_\allowbreak{}stack}. Ese dato viene del lado no confiable, y no importa: lo peor que puede hacer \cod{net\_\allowbreak{}stack} con él es mandar una conexión al otro slot, que es lo que cualquiera hace desde la red conectándose al otro puerto. Y como el puerto decide el slot, decide también el contrato: los mismos bytes por otro puerto se juzgan con otro lenguaje.
+
+\textbf{Cupos.} Hasta v0.2 los puertos compartían una tabla de cuatro conexiones. Desde v0.3 cada slot tiene \cod{L\_\allowbreak{}SLOT\_\allowbreak{}CONNS} lugares propios, en \cod{net\_\allowbreak{}stack} y en el gate: entre los dos una conexión se nombra con un id que ya dice de qué cupo salió (slot × cupo + lugar), y el gate rechaza un id que no coincide con el puerto informado. Hacia el slot, la conexión se nombra con su lugar dentro del cupo: un slot no tiene cómo nombrar una conexión ajena. Llenar un puerto no ocupa ningún lugar del otro (\ruta{tests/\allowbreak{}host/\allowbreak{}gate\_\allowbreak{}test.c} hace de slot hostil y de \cod{net\_\allowbreak{}stack} que miente contra el gate real; \cod{tests/\allowbreak{}smoke\_\allowbreak{}qemu.py} satura cada puerto por la red). Lo que los cupos no aíslan está en la sección 5.
+
+
+% ==========================================================================================
+\section{Recorrido de un mensaje}
+Un cliente manda \cod{00 01 00 00 00 06 01 03 00 00 00 02} (leer dos registros) al puerto 502, el del slot 0. Al final de la sección está lo que cambia si lo manda al 5020.
+
+\begin{figure}[H]\centering
+\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{%
+\begin{tikzpicture}[node distance=4mm and 5mm]
+  \node[inv] (net) {la red};
+  \node[inv,right=of net] (stack) {\cod{net\_stack}\\TCP};
+  \node[kern,right=of stack] (cut) {1 · delimita\\el mensaje};
+  \node[kern,right=of cut] (con) {2 · contrato\\de entrada};
+  \node[kern,right=of con] (att) {3 · atenuación\\del slot};
+  \node[kern,right=of att] (seal) {4 · sella\\la cápsula};
+  \node[caja,below=12mm of seal] (slot) {5 · el slot abre\\la cápsula};
+  \node[caja,left=of slot] (prog) {6 · el programa\\de adentro};
+  \node[kern,left=of prog] (out) {7 · contrato\\de salida};
+  \node[inv,left=of out] (back) {vuelve\\a la red};
+  \node[caja,above=9mm of con] (twin) {Shadow Twin: el mismo\\mensaje, a un gemelo};
+  \node[caja,above=9mm of seal] (ev) {evidencia\\en \cod{sotfs}};
+  \begin{scope}[on background layer]\node[grupo,draw=acento,fit=(cut)(con)(att)(seal),label={[rot,text=acento]below:\cod{mercury\_gate}}] {};\end{scope}
+  \draw[fl] (net) -- (stack); \draw[fl] (stack) -- (cut); \draw[fl] (cut) -- (con); \draw[fl] (con) -- (att); \draw[fl] (att) -- (seal);
+  \draw[fl] (seal) -- (slot); \draw[fl] (slot) -- (prog); \draw[fl] (prog) -- (out); \draw[fl] (out) -- (back);
+  \draw[fld] (con) -- node[et,right]{tap} (twin);
+  \draw[fld] (seal) -- (ev);
+  \node[rot,below=2mm of out] {lo que no cumple no sale};
+\end{tikzpicture}}
+\caption{El camino de un mensaje, que es el que recorre esta sección. En los pasos 2 y 3 un mensaje puede quedar afuera:
+en \emph{hardening} la conexión se corta (o se contesta que la función no está permitida); en \emph{deception} contesta el gate, con un señuelo.}
+\end{figure}
+
+\subsection{Red, del lado de afuera}
+\fuente{\ruta{drivers/\allowbreak{}net\_\allowbreak{}stack/\allowbreak{}net\_\allowbreak{}stack.c}}
+El driver virtio-net, los virtualizadores y el copiador de sDDF llevan la trama hasta \cod{net\_\allowbreak{}stack}, donde lwIP termina TCP. \cod{net\_\allowbreak{}stack} reenvía los bytes del flujo como registros \cod{SOT\_\allowbreak{}STREAM\_\allowbreak{}DATA} (\ruta{sot/\allowbreak{}stream.h}).
+
+La decisión de diseño más importante de la red es \emph{de qué lado de la frontera está lwIP}. Está afuera. Son decenas de miles de líneas de C sin verificar que procesan bytes del atacante. Si se comprometen, el atacante gana la capacidad de mandarle al gate un flujo de bytes arbitrario por conexión, que es lo que ya podía hacer desde la red. Por eso el pipeline de red y \cod{net\_\allowbreak{}stack} no están en el TCB del confinamiento.
+
+\subsection{El gate}
+\fuente{\ruta{mercury/\allowbreak{}gate/\allowbreak{}gate.c}}
+Desde v0.4 \cod{gate.c} no nombra ningún protocolo: lo que sigue lo hace a través del descriptor del slot de la conexión, que para este pedido es el de Modbus/TCP (\ruta{proto\_\allowbreak{}modbus.c}).
+
+\begin{itemize}
+\item La delimitación corta el flujo en mensajes usando la longitud MBAP. Usa un campo todavía sin validar, así que solo corta: no decide nada.
+\item \cod{on\_\allowbreak{}request()} le pasa la copia privada del mensaje al reconocedor que \cod{comic-rs} generó desde \ruta{modbus\_\allowbreak{}tcp\_\allowbreak{}request.comic}. El reconocedor devuelve un veredicto y una cinta de campos. Función, unidad y transacción se leen de la cinta, nunca de offsets escritos a mano.
+\item Atenuación semántica: aunque el mensaje pertenezca al lenguaje, el operador puede haber achicado lo que este slot tiene permitido (por ejemplo, solo lectura). Es el equivalente, para un protocolo, de atenuar una capacidad, y es por slot: \cod{mercury attenuate slot1 ro} no toca al slot 0.
+\item Si pasa, se sella en una cápsula con la clave del enlace de ESE slot y va a su anillo. Si no, depende del perfil (que es uno para toda la frontera): \emph{hardening} corta la conexión (o contesta \cod{ILLEGAL FUNCTION} si lo que lo frenó fue la atenuación); \emph{deception} contesta él, con un señuelo, y sigue escuchando.
+\item Aceptado o no, el mensaje se copia al tap de Shadow Twin, si el slot tiene gemelo. Lo tienen el 0, el 2 y, desde v0.8, el 3.
+\item Cada decisión es un evento de la bitácora de la frontera, que desde v0.3 se copia además a \cod{sotfs} (sección 3.8).
+\end{itemize}
+
+\textbf{Señuelos} (\ruta{decoy.h}, \ruta{decoy\_\allowbreak{}tables.c}). En deception nada fuera de política llega al slot y el gate no lo revela. Lo que contesta sale de una tabla por slot, que es datos:
+
+\begin{itemize}
+\item A un pedido bien formado que la atenuación no deja pasar, una respuesta Modbus normal: las lecturas traen valores de la tabla (los mismos cada vez que se lee la misma dirección) y las escrituras, el eco que daría un dispositivo que la hizo. Los campos del pedido salen de la cinta del reconocedor y la respuesta pasa por el contrato de salida antes de mandarse.
+\item A un pedido que el contrato rechazó, una excepción cuyo código depende de dónde y por qué lo rechazó (función desconocida, cantidad fuera de rango, o la excepción por defecto de la tabla).
+\end{itemize}
+
+No hay estado entre pedidos, a propósito: quien escribe un registro y lo vuelve a leer ve el valor de la tabla. Recordar lo escrito sería una sesión, y las sesiones no se escriben a mano en el gate (principio 2 del ROADMAP; es insumo de P-13). \cod{mercury status}, la página de estado y \cod{mercury-ui} cuentan los señuelos por clase y por slot.
+
+\subsection{La cápsula}
+\fuente{\ruta{capsule\_\allowbreak{}seal.c} la emite, \ruta{capsule\_\allowbreak{}open.c} la abre}
+Un \cod{MCP1\_\allowbreak{}Envelope} (formato heredado de MercuriOS, también descripto en comic): origen, destino, hash del contrato, número de secuencia, hash del payload y un autenticador. El receptor la abre con el reconocedor generado para MCP1 y exige cada campo.
+
+La cápsula va firmada con Ed25519 sobre todo su encabezado (origen, destino, hash del contrato, secuencia y hash del payload). Cada enlace emisor\ensuremath{\rightarrow}receptor tiene su par de claves: la semilla privada está solo en la imagen del emisor y el receptor tiene la pública, así que un slot comprometido no puede fabricar cápsulas, ni las de un enlace sirven en otro. Las claves se aprovisionan en el build (\ruta{tools/\allowbreak{}mkkeys.c}): de \cod{keys/\allowbreak{}\textless{}enlace\textgreater{}.seed} si existe; si no, se derivan de un texto público, sirven solo para desarrollo y CI, y el gate lo avisa al arrancar. No hay rotación en ejecución (lo que queda de P-05).
+
+\subsection{LucAs}
+\fuente{\ruta{execution/\allowbreak{}lucas/\allowbreak{}lucas.c}}
+El programa del sotBox es un ELF Linux aarch64 estático: libmodbus 3.1.10 sin modificar más una libc mínima. Está bloqueado en \cod{recv()}, es decir, ejecutó \cod{svc \#0} con el número de llamada en x8. seL4 busca el número en x7, no lo reconoce y genera una falta \cod{UnknownSyscall}, que Microkit entrega al padre. \cod{lucas\_\allowbreak{}slot\_\allowbreak{}0} lee los registros del hijo, atiende la llamada y lo reanuda escribiéndole los registros. El kernel no se tocó.
+
+\cod{recv()} entrega el contenido de una cápsula verificada. El invitado nunca ve un byte que no haya pasado el contrato.
+
+\subsection{La vuelta}
+\cod{send()} del invitado sale crudo hacia el gate. \cod{on\_\allowbreak{}response()} lo valida contra \ruta{modbus\_\allowbreak{}tcp\_\allowbreak{}response.comic} y lo correlaciona con el pedido pendiente (transacción, unidad, función). Una respuesta sin pedido, o fuera de contrato, no sale y la conexión se corta.
+
+\subsection{Shadow Twin}
+\fuente{\ruta{mercury/\allowbreak{}shadow\_\allowbreak{}twin/\allowbreak{}shadow.c}}
+Con cada muestra hace dos cosas. Recalcula el veredicto con comic-vm (otra implementación, en Rust, sobre el contenedor \cod{.cvm1} del mismo contrato). Y le da el mensaje a un gemelo: una segunda instancia del mismo servidor LucAs con el mismo ELF, en un sotBox desechable. Compara y clasifica (Tipo I a IV). Los mensajes rechazados también se le dan al gemelo, y después se lo reinicia.
+
+\emph{Watchdog} (v0.3). Cada muestra entregada al gemelo tiene un plazo. Si el gemelo no la cierra, Shadow Twin cuenta el vencimiento, emite una alerta \cod{TIMEOUT} y lo reinicia desde la imagen; el slot real no se entera, porque Shadow Twin está fuera del camino de datos. El tiempo lo marca \cod{shadow\_\allowbreak{}tick} (\ruta{tick.c}): un PD que solo avisa y cede el procesador, con un presupuesto mínimo y un período de 100 ms. En seL4 MCS el kernel no le repone el presupuesto hasta el período siguiente, así que cada vuelta de su lazo es un tick. No es un reloj: el watchdog puede tardar de más, y también un poco de menos. Si la máquina entera se atrasa (QEMU sin procesador, por ejemplo), los períodos atrasados llegan juntos y se cuentan como si acabaran de pasar. Hasta v1.0 este documento decía "nunca de menos"; se midió una vez 2,4 segundos sobre un plazo de 3, con el anfitrión saturado. Lo peor que hace un plazo corto es reiniciar un gemelo sano y contarlo. Para probarlo hay un gancho explícito, \cod{shadow inject stall}, que le retiene al gemelo el fin de flujo de la próxima muestra y lo deja de verdad bloqueado; solo llega por el canal de control del operador y queda contado.
+
+\emph{\cod{.mrepro}} (v0.3). Por cada hallazgo, Shadow Twin le manda al gate un veredicto (\ruta{sot/\allowbreak{}verdict.h}) y el gate arma y persiste el artefacto (\ruta{sot/\allowbreak{}evidence.h}): la entrada cruda, el veredicto del contrato, el veredicto y la respuesta del gemelo, el slot, la secuencia y el hash del contrato. La entrada y el veredicto del contrato salen de la copia del gate; de Shadow Twin, solo lo que hizo el gemelo. Es lo que hace falta para reproducir el hallazgo sin el sistema andando.
+
+En la demo esto encuentra algo real: libmodbus acepta pedidos con Protocol ID distinto de cero, que la norma Modbus/TCP no permite. MercuriOS v0.5 ya lo había encontrado con su arnés; acá aparece en vivo con el binario sin instrumentar. Lo que encuentra en DNP3 está en la sección 3.9.
+
+Shadow Twin audita los slots 0 y 2, cada uno con su gemelo: un servidor LucAs con el mismo ELF que ese slot. La muestra dice de qué slot es y con eso \cod{mercury\_\allowbreak{}shadow} elige el gemelo, el contrato para comic-vm y cómo leer lo que el legado contesta (\ruta{audit.h}). Procesa una muestra por vez. No hay un gemelo desechable de una nanoVM, así que del tráfico del slot 1 el gate no copia nada al tap. No se simula que lo haya.
+
+\subsection{El mismo pedido por el puerto 5020}
+\fuente{\ruta{execution/\allowbreak{}sothyper/\allowbreak{}}}
+Hasta el gate, todo igual; el gate lo sella con la clave del enlace del slot 1 y lo deja en el anillo de \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0}. Del otro lado no hay un proceso esperando en una llamada al sistema sino un kernel con su propia pila TCP. La respuesta de diseño es \emph{Split-TCP}: la NIC virtio del invitado no llega a ninguna red; su otro extremo es una segunda pila lwIP, local al VMM, que abre hacia el invitado una conexión por cada conexión que Mercury aceptó y solo escribe en ella el contenido de cápsulas que verifican. La vuelta sale cruda hacia el gate, que la valida en \cod{on\_\allowbreak{}response()} igual que la de LucAs.
+
+\subsection{Lo que queda escrito}
+\fuente{\ruta{core/\allowbreak{}sotfs/\allowbreak{}}}
+\cod{mercury\_\allowbreak{}gate} copia cada evento de su bitácora, y cada \cod{.mrepro}, a un anillo hacia \cod{sotfs}. El gate nunca espera: si el anillo está lleno (disco lento, lleno o ausente) descarta el registro y lo cuenta.
+
+Desde v0.6 el disco tiene \textbf{dos zonas fijas}, que reparte el superbloque de sotFS al dar formato, y \cod{sotfs} es el único que toca las dos:
+
+\begin{SaveVerbatim}{dibujob}
+ mercury_gate ── anillo de evidencia ──> sotfs ─┬─ eventos ──> sotfs.c: bitácora, CRC64 encadenado ──> bloques 1..N
+                                                └─ .mrepro ──> store.c ──> sotDB (Rust) ──> sotdb_dev_* ──> bloques N+1..fin
+                                        fs put ────────────────┘
+\end{SaveVerbatim}
+\begin{figure}[H]\centering
+\resizebox{\linewidth}{!}{\BUseVerbatim{dibujob}}
+\caption{Las dos zonas del disco, y quién escribe cada una.}
+\end{figure}
+
+\emph{La bitácora} (\ruta{sotfs.c}, que no sabe de Microkit) guarda los eventos de la frontera: registros con tipo, longitud, número de secuencia y un CRC64 que incluye el del registro anterior. Al montar se recorre desde el principio y se frena en el primer registro que no verifica; ahí se sigue escribiendo. Los registros nuevos se escriben en grupos y \textbf{un grupo se da por persistido recién cuando se releyó del disco y coincide}.
+
+\emph{sotDB} (\ruta{core/\allowbreak{}sotdb/\allowbreak{}}) guarda los \cod{.mrepro} y los blobs: un B-Tree copy-on-write donde cada puntero lleva el SHA-256 de la página que apunta (un árbol de Merkle), con dos superbloques que se alternan. Una transacción escribe páginas nuevas en lugares que ninguna generación vigente alcanza y, al final, el superbloque que no es el vigente: tras un corte vale la generación anterior entera o la nueva entera. El motor es Rust sin \cod{unsafe}; \cod{sotfs} lo enlaza por una frontera con C de ocho bloques \cod{unsafe} (\ruta{core/\allowbreak{}sotdb/\allowbreak{}ffi/\allowbreak{}}), y es \cod{sotfs} quien le da bloques: implementa sus tres primitivas sobre la cola de sDDF, esperando cada respuesta, y \textbf{cada página se relee y se compara antes de darla por escrita}.
+
+Qué claves hay lo decide \ruta{store.c}: \cod{mrepro/\allowbreak{}\textless{}secuencia\textgreater{}} para cada artefacto (entra entero en un valor), \cod{manifest/\allowbreak{}\textless{}nombre\textgreater{}} con la longitud y el SHA-256 de un blob, y \cod{blob/\allowbreak{}\textless{}nombre\textgreater{}/\allowbreak{}\textless{}índice\textgreater{}} para sus trozos de 1 KiB. Guardar o reemplazar un blob es una sola transacción.
+
+El camino de un \cod{.mrepro}, entonces: Shadow Twin le manda su veredicto al gate; el gate arma el artefacto con su copia de la entrada y lo pone en el anillo; \cod{sotfs} lo valida, abre una transacción, escribe \cod{mrepro/\allowbreak{}\textless{}n\textgreater{}} y el contador, y confirma. Mientras tanto no atiende otra cosa: el gate no lo nota.
+
+\cod{sotsh} lee lo persistido con \cod{fs status}, \cod{fs log}, \cod{fs mrepro} y \cod{fs get}, como desde v0.3, y desde v0.6 tiene \cod{fs snapshot} (fija una generación de sotDB e informa su número y su raíz) y \cod{fs verify} (recorre el árbol entero y muestra generación y raíz Merkle). Cada respuesta sale de leer el disco y verificar en ese momento, no de una copia en memoria.
+
+Qué significa "confirmado" de verdad, y qué pasa con un disco del formato anterior, está en \ruta{core/\allowbreak{}sotfs/\allowbreak{}README.md} y, resumido, en la sección 6.
+
+Qué se carga desde el disco hoy, y qué no:
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.507\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.493\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{} & \textbf{De dónde sale hoy} \\ \midrule \endhead
+Eventos de la frontera & la bitácora del disco (\cod{fs log}) \\
+\cod{.mrepro} & sotDB, en su zona del disco (\cod{fs mrepro}) \\
+Blobs registrados por el operador (\cod{fs put}) & sotDB, con SHA-256 verificado al leer (\cod{fs get}) \\
+Imagen del invitado de cada slot, kernel e initrd de la nanoVM & \textbf{embebidos en el build}, como en v0.2 \\
+Contratos (\cod{.comic} compilados, \cod{.cvm1}) y tablas de señuelos & \textbf{embebidos en el build} \\
+Claves de firma de cápsulas & \textbf{embebidas en el build} \\
+\bottomrule
+\end{longtable}}
+
+El orquestador no carga nada desde \cod{sotfs} todavía. El almacén de blobs es el mecanismo; conectarlo al arranque de un slot es trabajo pendiente (\cod{TODO(clementina)} en \ruta{sotfs\_\allowbreak{}pd.c}).
+
+\subsection{El mismo camino con otro protocolo: DNP3 por el puerto 20000}
+Un maestro manda \cod{05 64 0B C4 00 04 01 00 CA 8A \textbar{} C1 C1 01 3C 01 06 1E C6} (leer los datos estáticos, clase 0) al puerto 20000, el del slot 2. Hasta el gate, todo igual. En el gate cambia el descriptor (\ruta{proto\_\allowbreak{}dnp3.c}), y con él cinco cosas.
+
+\emph{El veredicto tiene dos etapas, y solo una es generada.} Una trama DNP3 lleva un CRC-16 después de la cabecera y otro después de cada bloque de hasta 16 bytes de datos. \cod{comic} no puede expresar "estos dos bytes son el CRC de los anteriores", ni un largo que sea una cuenta sobre otro campo, ni "todo lo que queda". Había dos salidas: agrandar el lenguaje, que es agrandar lo que hay que verificar en P-02, o poner delante del reconocedor una etapa chica, escrita a mano. Se eligió la segunda, y \cod{comic} no cambió ni una línea:
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.600\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.400\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{} & \textbf{Quién lo valida} \\ \midrule \endhead
+Que la trama mide exactamente lo que corresponde a su \cod{LEN} & \textbf{a mano}, \ruta{dnp3\_\allowbreak{}link.c} \\
+CRC-16 de la cabecera y de cada bloque de datos & \textbf{a mano}, \cod{dnp3\_\allowbreak{}link.c} \\
+Quitar los CRC y armar el registro que ve el reconocedor & \textbf{a mano}, \cod{dnp3\_\allowbreak{}link.c} \\
+Sincronía \cod{05 64} & generado, \ruta{dnp3\_\allowbreak{}request.comic} \\
+\cod{LEN} coherente con el tamaño real de lo que sigue & generado \\
+Control de enlace (\cod{0xC4}: del maestro, datos de usuario sin confirmación; o, desde v0.8, \cod{0xC9}: el sondeo del enlace, que va sin datos) & generado \\
+Direcciones de destino y de origen fuera de las reservadas y de difusión & generado \\
+Cabecera de transporte: un solo segmento (\cod{FIR=1}, \cod{FIN=1}) & generado \\
+Control de aplicación: un solo fragmento, sin \cod{CON} ni \cod{UNS} & generado \\
+Código de función dentro de la enumeración, con objetos si los lleva siempre y sin ellos si no los lleva nunca & generado \\
+En la respuesta (\ruta{dnp3\_\allowbreak{}response.comic}): función \cod{RESPONSE} y los bits reservados de IIN2 en cero & generado \\
+\bottomrule
+\end{longtable}}
+
+La etapa de enlace le entrega al reconocedor un \emph{registro}: un byte que ella antepone (cuántos bytes de objetos encontró), la cabecera de enlace sin su CRC y los datos de usuario sin los suyos. Ese byte antepuesto no es de confianza: el contrato lo cruza con \cod{LEN} y con el tamaño real, así que si la etapa lo calculara mal el registro se rechaza. Los objetos son bytes opacos: el contrato no reconoce encabezados de objeto.
+
+Conviene decir qué significa esto para G1. Al slot le llega \textbf{la trama del cable}, con sus CRC, porque eso es lo que espera el código legado; el contrato juzgó \textbf{el registro}. Que los dos digan lo mismo depende de esas cien líneas escritas a mano: están en el TCB de G1 y de G2 para el slot 2.
+
+\emph{La atenuación es una tabla de funciones} (\ruta{dnp3\_\allowbreak{}app.c}). En solo lectura pasan \cod{READ} (0x01) y \cod{CONFIRM} (0x00). Todo lo demás es control y se corta en la frontera: \cod{WRITE}, \cod{SELECT}, \cod{OPERATE}, \cod{DIRECT\_\allowbreak{}OPERATE}, los congelamientos, \cod{COLD\_\allowbreak{}RESTART}, \cod{WARM\_\allowbreak{}RESTART}, \cod{ASSIGN\_\allowbreak{}CLASS}, \cod{DELAY\_\allowbreak{}MEASURE}, \cod{RECORD\_\allowbreak{}CURRENT\_\allowbreak{}TIME} y cualquier código que no esté en la tabla. La atenuación se mira antes que la sesión: en solo lectura un \cod{OPERATE} se corta haya habido o no un \cod{SELECT}. En hardening la negativa es una respuesta vacía con IIN2.0 ("función no soportada"), con sus CRC; a un pedido de los que no llevan respuesta no se le contesta nada.
+
+\emph{La correlación.} Una respuesta sale si pertenece al contrato de salida y repite la secuencia de aplicación de un pedido pendiente de esa conexión, con sus direcciones invertidas. \cod{CONFIRM} y las variantes "sin respuesta" no dejan nada pendiente. Si la respuesta es la de un pedido que no es el más viejo, los anteriores se dan por no contestados: una estación calla ante una trama que no es para ella, y eso no puede dejar la conexión inservible. Límites: la secuencia tiene 4 bits, así que dos pedidos pendientes con la misma no se distinguen; una respuesta en varios fragmentos y una no solicitada no pertenecen al contrato de salida, se cortan y quedan contadas como salida bloqueada.
+
+\emph{Los señuelos} (\ruta{dnp3\_\allowbreak{}decoy.c}) salen de una tabla por slot, sin estado, se arman con sus CRC en el momento y pasan por el contrato de salida antes de mandarse. A una lectura, la telemetría de la tabla (entradas binarias y analógicas; si pidió otra cosa, "objeto desconocido"). A un control, el eco de sus objetos, que es lo que contesta una estación que lo hizo. A una escritura, una respuesta vacía sin errores. A un reinicio, el tiempo que tardaría en volver. A un pedido que el contrato rechazó de la función en adelante, una respuesta vacía con IIN2.0 o IIN2.2 según el motivo. Y donde una estación callaría (un CRC malo, un control de enlace que no conoce, un pedido sin respuesta), el señuelo es callar.
+
+\emph{El código legado} es opendnp3 2.0.1 sin modificar: su capa de enlace, su transporte y su outstation, como proceso Linux sobre LucAs (\ruta{execution/\allowbreak{}lucas/\allowbreak{}guest/\allowbreak{}dnp3/\allowbreak{}}). LucAs no cambió: atiende las mismas 17 llamadas.
+
+\emph{Lo que Shadow Twin encuentra}, con el binario sin instrumentar, y que la prueba persiste y relee de sotFS entre dos arranques:
+
+\begin{itemize}
+\item \textbf{Tipo I, de conformidad.} Un \cod{READ} sin ningún encabezado de objeto. El contrato lo rechaza; opendnp3 2.0.1 lo contesta con una respuesta vacía sin marcar error. La nota AN2013-004b del DNP Users Group, sobre IEEE 1815-2012, dice que \cod{READ} lleva objetos siempre y que una estación debe contestar eso con IIN2.2 (error de parámetros). Lo mismo pasa con \cod{WRITE}, \cod{SELECT}, \cod{OPERATE} y \cod{DIRECT\_\allowbreak{}OPERATE} sin objetos. Es una diferencia de conformidad sobre un pedido que no hace nada.
+\item \textbf{Tipo I, de severidad.} Una trama con el bit FCB en 1 y FCV en 0. El contrato exige el control de enlace exacto (\cod{0xC4}); opendnp3 la atiende. Acá el legado está dentro de la norma, que manda ignorar FCB cuando FCV es 0: el estricto es el contrato.
+\item \textbf{Tipo II.} \cod{COLD\_\allowbreak{}RESTART} pertenece al contrato; este legado contesta que no lo soporta (IIN2.0). Es el primer Tipo II real del proyecto: hasta v0.3 ese camino solo se probaba en el host.
+\end{itemize}
+
+Una estación DNP3 guarda estado entre pedidos (opendnp3, por ejemplo, no contesta un pedido idéntico al anterior con la misma secuencia: lo toma por una retransmisión). Para que cada muestra se juzgue sola, el gemelo del slot 2 se reinicia después de \textbf{cada} muestra, no solo de las rechazadas.
+
+\subsection{Lo que una conexión recuerda}
+\fuente{v0.8, \ruta{session.h}}
+Un contrato \cod{comic} juzga un mensaje. Hay mensajes bien formados que solo valen después de otro, y eso no se escribió a mano en \cod{gate.c}: cada protocolo declara una \textbf{tabla de reglas} ("en este estado, ante este evento, si es la misma clave, pasar a este otro") y un motor de cuarenta líneas, el mismo para todos, la interpreta. El gate le guarda a cada conexión lo que recuerda, que está acotado: un estado, un byte y una clave de hasta 256 bytes, que se compara entera. Lo que la tabla no nombra se corta. La sesión se mira al final: primero el contrato, después la atenuación.
+
+\begin{itemize}
+\item \emph{DNP3: seleccionar antes de operar.} Un \cod{OPERATE} pasa solo si el pedido anterior de esa conexión fue su \cod{SELECT}: los mismos objetos byte a byte, las mismas direcciones y la secuencia siguiente, y la estación ya lo confirmó con el eco exacto, que es como dice que todo quedó seleccionado. Un sondeo del enlace o un \cod{CONFIRM} en el medio no molestan; cualquier otro pedido anula la selección. En deception, a un \cod{OPERATE} sin selección se le contesta lo que contesta una estación: el eco con el estado 2, "sin selección".
+\item \emph{RESP: de a un pedido, y respuesta de su clase.} RESP no numera sus pedidos, así que lo único que se puede exigir de una respuesta es que sea de la clase que corresponde a ese comando: después de un \cod{GET}, un valor, un nulo o un error, y no un entero. Para que "ese comando" sea uno solo, no se admite otro hasta que se conteste.
+\end{itemize}
+
+Un rechazo de la sesión queda en la bitácora con su propio nombre (\cod{E\_\allowbreak{}SESION}): el mensaje pertenecía al contrato, pero no le tocaba. A Shadow Twin le llega, y comic-vm vuelve a juzgar el contrato, pero no se le da al gemelo: uno recién arrancado no puede opinar sobre un orden.
+
+\subsection{Un protocolo que no es industrial: RESP por el puerto 6379}
+\fuente{v0.8}
+El slot 3 es un almacén clave-valor que habla el protocolo de Redis. Lo que hubo que tocar en \cod{gate.c} para sumarlo fue su fila de la tabla. \cod{comic} no puede leer un número en decimal ni comparar un comando sin distinguir mayúsculas, así que esa parte está escrita a mano (\ruta{resp\_\allowbreak{}wire.c}), igual que los CRC de DNP3, y arma un registro que juzga el contrato. Pertenecen siete comandos: \cod{PING}, \cod{GET}, \cod{EXISTS} y \cod{STRLEN} leen; \cod{SET}, \cod{DEL} e \cod{INCR} escriben. No pertenecen \cod{CONFIG}, \cod{EVAL}, \cod{MODULE}, \cod{SLAVEOF} ni ningún otro, que es por donde se suele tomar un Redis expuesto. En solo lectura, a los que escriben les contesta el gate con el error de un servidor sin ese permiso.
+
+El legado es el lector de hiredis 0.14.1, sin modificar, con un almacén nuestro encima. \emph{Lo que Shadow Twin encuentra}: un comando escrito con una cadena simple (\cod{*1 +PING}) en vez de una con su largo. La etapa a mano lo rechaza, y este legado lo atiende. hiredis es una biblioteca de cliente y no se escribió para leer pedidos: la diferencia es del uso, no un defecto suyo. El caso queda en sotDB como los demás.
+
+\subsection{Un programa de Windows en un slot: dAVE}
+\fuente{v0.9, \ruta{execution/\allowbreak{}dave/\allowbreak{}}}
+El slot 4 corre un ejecutable de consola de Windows ARM64. Un cargador mínimo de PE32+ lo pone en la memoria del sotBox y apunta cada función que importa a un trampolín que hace una llamada al sistema; esa llamada la recibe \cod{dave\_\allowbreak{}slot\_\allowbreak{}4}, que atiende \textbf{20 funciones} de \cod{kernel32} y \cod{ws2\_\allowbreak{}32}, una lista congelada que se comprueba leyendo el binario (\cod{tests/\allowbreak{}check\_\allowbreak{}dave\_\allowbreak{}imports.py}). Una importación de más, y el programa no arranca. Para la frontera es un slot como los otros: una fila más de su tabla. LucAs no cambió por esto: son dos servidores de ABI que no se conocen.
+
+\subsection{Programas que entran y evidencia que sale, las dos cosas firmadas}
+\fuente{v0.9}
+\begin{itemize}
+\item \emph{Entran.} Los slots 3 y 4 pueden correr un programa guardado en sotDB en lugar del que trae el sistema: \cod{slot 3 load \textless{}blob\textgreater{}}. La imagen (\ruta{sot/\allowbreak{}image.h}) lleva una cabecera firmada con Ed25519 que dice para qué slot es, su versión y su SHA-256. \cod{sotsh\_\allowbreak{}orch} la lleva de \cod{sotfs} al slot por los canales de control que ya existían, sin memoria compartida nueva, y no opina: la firma, el slot y el SHA-256 los comprueba quien la va a correr, sobre su propia copia. Hasta que todo eso da bien, el programa que corría no se toca. El SHA-256 solo no alcanzaba: quien puede reescribir el disco entero escribe también los hashes. La clave que firma no la tiene ningún PD.
+\item \emph{Sale.} \cod{fs export} arma un paquete con un \cod{.mrepro}, la raíz Merkle de la generación de sotDB de la que se leyó, un número que no se repite y el SHA-256 del paquete anterior, y lo firma con la clave de \cod{sotfs} (\ruta{sot/\allowbreak{}export.h}). El número se confirma en el disco \textbf{antes} de firmar. \ruta{tools/\allowbreak{}verify\_\allowbreak{}evidence.py} lo comprueba afuera, sin compartir código, y recuerda el último que vio. Con eso se nota lo que sotDB solo no puede notar: que a la máquina le devolvieron un disco viejo.
+\end{itemize}
+
+\subsection{Programas de Linux de verdad en el escritorio}
+\fuente{v0.9}
+La nanoVM del slot 1 admite tres clientes Wayland a la vez. Cada uno tiene su túnel, sus anillos y su región de píxeles, de un solo escritor, y para el compositor es un cliente distinto con la identidad del slot: si uno se equivoca de protocolo se lo detiene a él y no a los otros. La terminal \cod{havoc} y el visor \cod{swayimg}, binarios de Alpine sin modificar con la libwayland de Alpine, abren sus ventanas así: \cod{ventana terminal} y \cod{ventana visor} desde la consola del invitado. El marco \cod{SOTBOX slot1} lo dibuja el compositor, y un programa no lo puede cambiar por más título que se ponga.
+
+\subsection{Z Server: el mecanismo separado de la política}
+\fuente{v1.1, \ruta{userland/\allowbreak{}zserver/\allowbreak{}}}
+El compositor se partió en dos. \cod{z\_\allowbreak{}core} hace lo que solo él puede: compone el scanout, dibuja el borde de confianza de cada ventana, valida lo que cada cliente dice de sus buffers, y entrega teclas y puntero. \cod{z\_\allowbreak{}wm} decide: dónde va cada ventana, en qué orden, cuál tiene el foco, qué hace un arrastre, en qué escritorio está cada una. Lo que los separa no es una convención:
+
+\begin{figure}[H]\centering
+\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{%
+\begin{tikzpicture}[node distance=5mm and 9mm]
+  \node[kern,minimum width=50mm,minimum height=20mm] (zc) {\textbf{\cod{z\_core}} · el mecanismo\\compone · valida cada superficie\\entrega teclado y puntero};
+  \node[caja,right=22mm of zc,minimum width=38mm,minimum height=20mm] (wm) {\textbf{\cod{z\_wm}} · la política\\dónde va cada ventana\\no ve píxeles ni teclas};
+  \node[caja,above=10mm of wm] (tick) {\cod{z\_tick}: el tic del watchdog};
+  \node[op,left=34mm of zc,yshift=9mm] (opc) {clientes del operador\\\cod{sotos\_term}, \cod{mercury\_ui}, lanzador};
+  \node[inv,left=34mm of zc,yshift=-9mm] (sbc) {clientes de un sotBox\\slots LucAs y el VMM del slot 1};
+  \node[caja,below=11mm of zc] (drv) {\cod{virtio\_gpu\_drv} · \cod{virtio\_input\_drv}};
+  \draw[fl] ([yshift=3mm]zc.east) -- node[et,above]{eventos (anillo)} ([yshift=3mm]wm.west);
+  \draw[fl] ([yshift=-3mm]wm.west) -- node[et,below]{escena (página)} ([yshift=-3mm]zc.east);
+  \draw[fld] (tick) -| node[et,pos=0.25,above]{cada 100 ms} (zc.north);
+  \draw[fl] (opc.east) -- node[et,above,pos=0.55]{píxeles y descripción} ([yshift=5mm]zc.west);
+  \draw[fl] (sbc.east) -- ([yshift=-5mm]zc.west);
+  \draw[fl,<->] (zc) -- (drv);
+  \node[rot,below=2mm of wm] {hijo de \cod{z\_core}: si falla o se cuelga,\\\cod{z\_core} lo reinicia y sigue componiendo};
+\end{tikzpicture}}
+\caption{Z Server. \cod{z\_core} y \cod{z\_wm} no se llaman nunca: se dejan mensajes en memoria compartida de un solo escritor.
+El dominio de confianza de una ventana sale del canal por el que entró su cliente, no de lo que el cliente o \cod{z\_wm} digan.}
+\end{figure}
+
+\begin{itemize}
+\item \emph{\cod{z\_\allowbreak{}wm} no ve.} No mapea píxeles, ni la pantalla, ni la entrada; su único vecino es \cod{z\_\allowbreak{}core} (\cod{check\_\allowbreak{}sdf.py}, I21). De cada ventana conoce un identificador y, como dato, su dominio de confianza.
+\item \emph{\cod{z\_\allowbreak{}core} no espera.} Le escribe eventos en un anillo y lee una escena que \cod{z\_\allowbreak{}wm} publica en una página, con un contador par/impar; una notificación por sentido. Ninguna llamada. Se queda con la última escena válida.
+\item \emph{El dominio de confianza no se propone.} Sale de la tabla estática de \cod{z\_\allowbreak{}core}, por el canal del cliente, y la escena no tiene un campo donde escribirlo: 0 operador, 1 LucAs, 2 sotHyper, 3 dAVE, 4 deception.
+\item \emph{La descripción de un buffer se copia antes de creerla} (\ruta{sot/\allowbreak{}zsurface.h}). Cada cliente la escribe en una página propia; \cod{z\_\allowbreak{}core} contesta en otra. Antes de leer un píxel copia los campos, una lectura cada uno, y valida la copia: índice de buffer, formato, medidas, y que entre entero en la región.
+\item \emph{Lo que es para la ventana con foco no pasa por \cod{z\_\allowbreak{}wm}.}
+\end{itemize}
+
+\cod{z\_\allowbreak{}wm} es hijo de \cod{z\_\allowbreak{}core}: si falla, a \cod{z\_\allowbreak{}core} le llega la falta; si se cuelga, un watchdog lo nota porque deja de acusar eventos. En los dos casos lo reinicia y le vuelve a contar las ventanas como estaban. Mientras tanto la pantalla se sigue componiendo, y \cod{Super+Esc}, que es de \cod{z\_\allowbreak{}core}, sigue devolviéndole el foco al operador.
+
+Dos cosas más viven en \cod{z\_\allowbreak{}core}, porque son mediación y no política. La \textbf{captura de pantalla}: quien no es el operador y la pide no recibe un error, recibe un cuadro armado para él, con sus propias ventanas y sin las de nadie más. Y el \textbf{portapapeles}: entre dominios distintos no pasa nada si el operador no lo autoriza con una tecla que atiende \cod{z\_\allowbreak{}core}; a quien se le bloquea se le contesta lo mismo que si estuviera vacío.
+
+\subsection{Dos clases de slot: producción sin maquillaje, señuelos creíbles}
+\fuente{v1.2, \ruta{persona.h}}
+Es una regla de diseño antes que una función:
+
+\begin{itemize}
+\item \textbf{Un slot de producción no hace nada para no ser reconocido.} Su seguridad son las capacidades de seL4, la gramática estricta de su contrato en Mercury y la atenuación \cod{ro}/\cod{rw}. Que quien ataca se dé cuenta de que está confinado, o de qué pila de red tiene adelante, no es una debilidad. No se gasta una línea en evitarlo.
+\item \textbf{Solo los slots marcados como señuelo pagan por parecer otra cosa}, y lo pagan fuera de la frontera. La TCB de producción no crece por esto.
+\end{itemize}
+
+Qué slot es qué está escrito en un solo lugar, \cod{L\_\allowbreak{}SLOT\_\allowbreak{}PERSONAS} (\ruta{layout.h}), y no cambia en ejecución. En la imagen de referencia los slots 0, 1 y 2 son de producción; el 3 se muestra como un servidor Linux y el 4, como un PLC. Lo que hace un señuelo y no hace nadie más:
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.309\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.225\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.466\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Qué} & \textbf{Dónde} & \textbf{Cómo} \\ \midrule \endhead
+Huella TCP/IP: TTL inicial, ventana del SYN-ACK, MSS, y qué opciones contesta y en qué orden & \cod{net\_\allowbreak{}stack} & una tabla por perfil; \cod{linux}: 64, 64240, \cod{mss,nop,nop,sackOK,nop,wscale 7}; \cod{windows}: 128, 65535, \cod{mss,nop,wscale 8,nop,nop,sackOK}; \cod{plc}: 30, 8192, solo \cod{mss}. Contesta solo las opciones que el par ofreció \\
+Demora de cada respuesta & \cod{net\_\allowbreak{}stack} & entre un mínimo y un máximo del perfil (\cod{plc}: de 8 a 40 ms), según el contenido de la respuesta: lo mismo tarda siempre lo mismo \\
+Excepciones del equipo que aparenta & \cod{mercury\_\allowbreak{}gate}, como datos & la tabla de señuelos del slot dice qué funciones implementa ese equipo y si su mapa de registros es fijo: lo que no implementa se contesta con la excepción 01 y lo que no tiene, con la 02 \\
+Captura de pantalla & \cod{z\_\allowbreak{}core} & la de v1.1 (sección 3.15): quien no es el operador recibe un cuadro creíble sin las ventanas de nadie más, nunca un error \\
+\bottomrule
+\end{longtable}}
+
+La huella y la demora están en \cod{net\_\allowbreak{}stack} y no en el gate \textbf{a propósito}. \cod{net\_\allowbreak{}stack} ya está del lado no confiable y ya tiene temporizador; el gate no tiene reloj (\cod{check\_\allowbreak{}sdf.py}, I18), y dárselo sería agrandar la frontera de todos los slots por algo que usan dos. Una respuesta retenida no frena nada: \cod{net\_\allowbreak{}stack} la guarda, pide un temporizador y sigue atendiendo a los demás.
+
+Para un slot de producción el costo es una lectura y una comparación por segmento, en los tres ganchos que lwIP ofrece para esto. Su segmento sale byte a byte como antes: lo compara \ruta{net\_\allowbreak{}persona\_\allowbreak{}qemu.py}, que hace de escáner en el otro extremo del cable.
+
+Esto no reemplaza al perfil del gate (hardening o deception), que sigue siendo uno para toda la frontera y lo cambia el operador: aquel dice qué se hace con lo rechazado; esto, qué slots pagan por parecer un equipo. Un señuelo completo es un slot con perfil de red, cerrado con \cod{mercury attenuate slotN none}, con el gate en deception: ahí contesta todo el gate, desde la tabla.
+
+
+% ==========================================================================================
+\section{El escritorio}
+\textbf{Identidad por canal} (\ruta{userland/\allowbreak{}zserver/\allowbreak{}core\_\allowbreak{}main.c}). Cuando llega una notificación, Microkit le dice a \cod{z\_\allowbreak{}core} (hasta v1.0, "el compositor") por qué canal llegó, y ese número lo fijó el SDF. La tabla \cod{clients[]} asocia cada canal con una clase (operador o sotBox) y una etiqueta. El marco, su color y su texto salen de esa tabla y de la página de estado de Mercury. El título que el cliente pide se muestra aparte, saneado, y para un sotBox precedido de "dice:". Un sotBox puede pintar adentro de su ventana un diálogo idéntico al de \cod{sotsh}; no puede pintar el marco.
+
+\textbf{Wayland sin sockets} (\ruta{sot/\allowbreak{}wl.h}). El formato de cable es el de Wayland. El transporte son dos anillos en memoria compartida. Las únicas diferencias son los dos mensajes que en Wayland llevan un descriptor de archivo: el pool de \cod{wl\_\allowbreak{}shm} es la región estática del cliente y el mapa de teclado se anuncia como ausente. El compositor mapea los buffers de los clientes en solo lectura y valida cada \cod{create\_\allowbreak{}buffer} contra el tamaño de la región antes de copiar un solo píxel.
+
+El compositor está partido en tres piezas de lógica pura, que se prueban en el host, y un archivo que las une: \cod{wl\_\allowbreak{}server.c} (el protocolo de un cliente), \cod{scene.c} (geometría, apilado y clics) y \cod{decor.c} (todo lo que se dibuja).
+
+\textbf{Teclado y puntero.} Los eventos van del driver al compositor y a nadie más, y de ahí solo a la ventana con foco. Con Super apretada, ninguna tecla se reenvía. Super+Esc devuelve el foco al operador y trae su ventana al frente. El puntero es un dispositivo \cod{virtio-tablet}: el compositor dibuja el cursor sobre el scanout y repinta solo los rectángulos que cambian. Un clic le da el foco a una ventana y la sube; \textbf{ese clic no se le entrega al cliente}, y nada de lo que pasa sobre un marco o una barra de título (arrastrar) llega a un cliente tampoco. Una ventana solo recibe el puntero mientras tiene el foco y solo donde su contenido está a la vista.
+
+\textbf{Ventanas apiladas.} Desde v0.2 las ventanas se pueden mover y taparse. Eso cambia una cosa de G3 que conviene decir: una ventana puede tapar el marco de otra. Lo que no se puede tapar es la barra superior (el arrastre recorta y la barra se dibuja al final), que dice de qué clase es la ventana con foco; y Super+Esc siempre deja al operador arriba.
+
+\textbf{Ventanas de un invitado} (\ruta{userland/\allowbreak{}wayland\_\allowbreak{}bridge}). Un programa Linux gráfico dentro de la nanoVM habla Wayland por un socket Unix de verdad, el de su kernel. Del otro lado del socket hay un proxy (\cod{wl\_\allowbreak{}proxy}, un proceso del invitado) que reenvía bytes, identificadores de descriptor y los bloques de píxeles que cambian, en tramas, por una segunda consola virtio. En el VMM, \cod{wl\_\allowbreak{}tunnel.c} valida cada trama y mantiene un espejo de cada pool, y \cod{wayland\_\allowbreak{}bridge} (el mismo \cod{bridge.c} de siempre) reenvía los mensajes a los anillos del compositor y copia los píxeles del espejo a la región shm del slot en cada \cod{commit}. El invitado no mapea esa región ni ve el framebuffer; el compositor valida lo que le llega del puente como lo de cualquier cliente, y el marco \cod{SOTBOX slot1 \textbar{} sotHyper \textbar{} \textless{}perfil\textgreater{}} lo pone por el canal.
+
+Es deliberadamente lo más simple que funciona: los píxeles se copian varias veces y cruzan una consola. Alcanza para un cliente que redibuja ante un evento; los límites están escritos en el README del puente y en el de sotHyper.
+
+\textbf{sotsh} (\ruta{userland/\allowbreak{}sotsh/\allowbreak{}main.c}). La lista de PDs y de capacidades que muestra sale de un manifiesto generado del SDF (\ruta{tools/\allowbreak{}gen\_\allowbreak{}manifest.py}). Para los PDs hacia los que no tiene canal dice que no los puede observar, porque no puede.
+
+
+% ==========================================================================================
+\section{Modelo de amenazas y TCB}
+\textbf{Atacante.} Controla todo lo que llega por la red. Puede además controlar por completo el código dentro de un sotBox o de una nanoVM (es el supuesto de trabajo: ese código es hostil o explotable). No tiene acceso físico ni controla el build.
+
+Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de \cod{mercury\_\allowbreak{}gate}. En el slot 0 es \cod{lucas\_\allowbreak{}slot\_\allowbreak{}0} y su sotBox; en el slot 1, \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0} y su VM; en el slot 2, \cod{lucas\_\allowbreak{}slot\_\allowbreak{}2} y su sotBox; en el slot 3, \cod{lucas\_\allowbreak{}slot\_\allowbreak{}3} y su sotBox; en el slot 4, \cod{dave\_\allowbreak{}slot\_\allowbreak{}4} y el suyo.
+
+\textbf{Qué se quiere garantizar.}
+
+\begin{itemize}
+\item G1. A un slot solo le llegan de la red mensajes del contrato vigente, dentro de SU atenuación vigente, y solo los de las conexiones que se le enrutaron.
+\item G2. Un slot solo emite a la red respuestas del contrato de salida, correlacionadas con un pedido pendiente de una conexión suya.
+\item G3. Un slot no lee teclas ni puntero dirigidos a otra ventana, no escribe el framebuffer y no puede hacer pasar su ventana por una del operador ni por la de otro slot.
+\item G4. Un slot no le quita CPU al escritorio ni a la frontera (prioridades y presupuestos MCS de \cod{budget}/\cod{period} en el SDF).
+\item G5. Un slot no alcanza a otro: ni su memoria, ni sus conexiones, ni sus cápsulas, ni sus ventanas.
+\end{itemize}
+
+\textbf{Qué hay que creerle a qué.} Para G1, G2 y G5:
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.449\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.551\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Componente} & \textbf{Por qué está en el TCB} \\ \midrule \endhead
+seL4 y el hardware & hacen cumplir el grafo \\
+Microkit (herramienta, cargador, inicializador, monitor) & traducen el SDF a capacidades \\
+el SDF & es la política \\
+\cod{mercury\_\allowbreak{}gate} y los reconocedores generados & son el filtro; el gate enruta cada conexión a un slot, guarda la atenuación de cada uno y firma las cápsulas de cada enlace \\
+\cod{dave\_\allowbreak{}slot\_\allowbreak{}4} (con \cod{pe\_\allowbreak{}image.c} y \cod{slot\_\allowbreak{}link.c}) & abre las cápsulas del slot 4: para ese slot es lo que LucAs para los suyos (G1). No está en el TCB de nadie más \\
+\cod{sotfs}, por su semilla (v0.9) & firma los paquetes de evidencia: quien lo compromete puede firmar cualquier cosa en su nombre \\
+\cod{core/\allowbreak{}image/\allowbreak{}image\_\allowbreak{}intake.c}, dentro de los slots 3 y 4 & decide si una imagen guardada en sotDB se carga: firma, slot y SHA-256 \\
+la máquina de sesión (\cod{mercury/\allowbreak{}gate/\allowbreak{}session.c}) y las tablas de cada protocolo & deciden si un mensaje del contrato le toca a su conexión. Verificadas con CBMC dentro de sus cotas (sección 6) \\
+la etapa de los largos de RESP (\cod{mercury/\allowbreak{}resp/\allowbreak{}resp\_\allowbreak{}wire.c}, dentro del gate) & escrita a mano: arma el registro que juzga el contrato. Si no dice lo mismo que el mensaje, G1 y G2 caen para el slot 3 \\
+la etapa de enlace de DNP3 (\cod{mercury/\allowbreak{}dnp3/\allowbreak{}dnp3\_\allowbreak{}link.c}, dentro del gate) & escrita a mano: comprueba los CRC y arma el registro que juzga el contrato. Si el registro no dice lo mismo que la trama, G1 y G2 caen para el slot 2 \\
+\cod{comic-rs} & genera los reconocedores \\
+\cod{lucas\_\allowbreak{}slot\_\allowbreak{}0}, \cod{lucas\_\allowbreak{}slot\_\allowbreak{}2}, \cod{lucas\_\allowbreak{}slot\_\allowbreak{}3} & cada uno abre las cápsulas de su slot para un proceso que no tiene otra forma de recibirlas; si le entrega otra cosa, G1 cae para ese slot \\
+Ed25519, SHA-256 y SHA-512 de \cod{mercury/\allowbreak{}capsules/\allowbreak{}} & sin ellos la firma no dice nada; son propios, probados contra vectores publicados y no auditados \\
+el compilador de C & compila todo lo anterior \\
+\bottomrule
+\end{longtable}}
+
+Fuera del TCB de G1/G2/G5: el pipeline de red, lwIP, los drivers de GPU y de teclado, el compositor, la terminal, \cod{mercury\_\allowbreak{}ui}, \cod{sot\_\allowbreak{}launcher}, \cod{mercury\_\allowbreak{}shadow}, su gemelo y \cod{shadow\_\allowbreak{}tick}, \cod{sotfs}, \textbf{y \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0} entero} (más abajo). \cod{sotsh\_\allowbreak{}orch} puede cambiar el perfil y la atenuación de cada slot, y detenerlos: es parte de la política aunque no del filtro. \cod{virtio\_\allowbreak{}blk\_\allowbreak{}drv}, como todo driver con DMA en este sistema, queda fuera del TCB \emph{lógico} (no comparte nada con un slot ni con la red) pero dentro del físico: ver DMA, más abajo.
+
+Para G3 se agregan \cod{z\_\allowbreak{}core} (el compositor hasta v1.0) y los dos drivers de entrada y salida, y nada más: ni \cod{wayland\_\allowbreak{}bridge}, ni el túnel, ni el proxy del invitado. \cod{z\_\allowbreak{}wm}, que desde v1.1 decide dónde va cada ventana y cuál tiene el foco, \textbf{no} está en el TCB de lo que G3 dice de píxeles y de marcos (no los ve ni los dibuja), y \textbf{sí} en el de a quién le llegan las teclas: sección 3.15.
+
+\textbf{Qué cambió en el TCB al cerrar v0.2.}
+
+\begin{itemize}
+\item \emph{\cod{mercury\_\allowbreak{}gate} creció, y es el cambio que más importa.} Pasó de sellar para un slot elegido en el build a gobernar una tabla. Lo nuevo que hay que creerle: que enruta por puerto y no mezcla (una conexión pertenece a un slot desde que se abre), que descarta lo que un slot dice sobre conexiones ajenas, y que usa la clave, la secuencia y la atenuación del slot de cada conexión. No se agregó ninguna máquina de estados de protocolo ni se tocó \cod{comic}: el contrato sigue siendo uno, igual para todos los slots, y lo que pida estado de sesión es insumo de P-13. \cod{tests/\allowbreak{}host/\allowbreak{}gate\_\allowbreak{}test.c} compila el gate real y hace de slot hostil; no es una prueba formal.
+\item \emph{\cod{lucas\_\allowbreak{}slot\_\allowbreak{}0} volvió a ser el de v0.1.} Atiende 17 llamadas al sistema; las nueve que había ganado el slot gráfico se borraron con él (\cod{tests/\allowbreak{}check\_\allowbreak{}lucas\_\allowbreak{}syscalls.py} lee la tabla del binario).
+\item \emph{El slot 1 es mucho código, y por eso no se le cree.} \cod{sothyper\_\allowbreak{}vmm\_\allowbreak{}0} son unas 2.300 líneas propias (con comentarios), libvmm (GIC virtual, virtio), un segundo lwIP y ahora \cod{wayland\_\allowbreak{}bridge}. Está expuesto al invitado, que es hostil por hipótesis, por la emulación de dispositivos, que procesa datos del invitado y no está auditada. \textbf{El modelo de amenazas da por hecho que un invitado puede tomar el VMM}, y lo deja fuera del TCB a propósito. Lo que sostiene el confinamiento del slot 1 no es ese código sino lo que el SDF no le da:
+\begin{itemize}
+\item El VMM y su VM no comparten ninguna región ni canal con \cod{virtio\_\allowbreak{}net\_\allowbreak{}drv}, \cod{net\_\allowbreak{}stack}, el reloj ni el resto del pipeline de red, ni con el otro slot, ni con el teclado, el puntero o el framebuffer; la VM no tiene ningún dispositivo físico (\cod{check\_\allowbreak{}sdf.py}, I2, I7, I9 a I12, con defectos plantados).
+\item Los únicos vecinos del VMM son \cod{mercury\_\allowbreak{}gate}, \cod{sotsh\_\allowbreak{}orch} y el compositor, y ninguno le cree: el gate valida lo que el slot emite igual que antes (G2 no depende del VMM) y no acepta que nombre conexiones ajenas; \cod{sotsh} sanea su texto; el compositor valida cada mensaje y cada buffer y mapea su región de píxeles en solo lectura.
+\item Entonces un invitado que compromete al VMM gana la autoridad del VMM y nada más: sigue recibiendo de la red solo cápsulas de mensajes que pasaron el contrato (G1 se sostiene en el borde del slot, que es donde está el gate), puede contestar solo lo que el gate deje salir, y puede dibujar lo que quiera dentro de sus ventanas. No gana un camino a la red, ni al otro slot, ni al escritorio.
+\item Lo que sí se pierde en ese caso: la verificación de cápsulas dentro del slot 1 (que pasa a ser una defensa adicional y no una garantía), el filtro del túnel de red, y la confianza en todo lo que el VMM informa de sí mismo.
+\end{itemize}
+\item \emph{G3: el compositor sigue siendo el único juez, con un cliente más.} El VMM llega por un canal de sotBox (el 21) y para el compositor es un cliente como cualquiera. \cod{wayland\_\allowbreak{}bridge}, \cod{wl\_\allowbreak{}tunnel.c} y \cod{wl\_\allowbreak{}proxy} \textbf{no} entran al TCB de G3: lo que protegen es al slot de sí mismo. Que la clase de un cliente sale de su canal lo comprueba \cod{check\_\allowbreak{}sdf.py} (I13).
+\item \emph{G4.} La VM corre con prioridad 90 y 5 ms de cada 20, por debajo de la frontera, del operador y del compositor. No se midió latencia.
+\item \emph{Contratos.} \cod{sot/\allowbreak{}mercury\_\allowbreak{}status.h} ganó dos campos al final (\cod{nslots} y \cod{slot\_\allowbreak{}attenuation[]}); los anteriores no se movieron. Ninguna otra estructura cambió, y no hay regiones con dos escritores (I8, con las regiones nuevas del slot 1: flujo, control, consola y Wayland).
+\item El kernel invitado, su pila TCP/IP y todo lo que corre en él (incluido \cod{wl\_\allowbreak{}proxy}) quedan fuera del TCB, como el programa de un sotBox.
+\end{itemize}
+
+\textbf{Qué cambió en el TCB en v0.3.}
+
+\begin{itemize}
+\item \emph{\cod{mercury\_\allowbreak{}gate} volvió a crecer, por tres lados, y sigue sin máquinas de estado de protocolo.} (1) Cupos: el gate valida que el id de una conexión sea del cupo del slot de su puerto y traduce ids; es aritmética sobre una tabla. (2) Señuelos: \cod{decoy.c} es una función pura de una tabla y de los campos que ya entregaba el reconocedor; lo que arma pasa por el contrato de salida. (3) Evidencia: el gate recuerda las últimas 16 muestras que mandó al tap (\cod{mrepro.c}, memoria acotada, no una sesión) para unirlas con el veredicto de Shadow Twin. Lo nuevo que hay que creerle para G1/G2 es poco: nada de esto decide si un mensaje pasa. Lo nuevo que hay que creerle para la \emph{evidencia} es todo: el \cod{.mrepro} dice lo que el gate dice que vio.
+\item \emph{Dos entradas nuevas al gate, las dos tratadas como no confiables.} Lo que manda \cod{mercury\_\allowbreak{}shadow} (veredictos) se copia, se valida contra el registro y solo aporta la clase de hallazgo, el veredicto del gemelo y su respuesta, acotada; lo que no cierra se descarta y se cuenta. Hacia \cod{sotfs} el gate solo escribe.
+\item \emph{\cod{sotfs} y \cod{virtio\_\allowbreak{}blk\_\allowbreak{}drv} no entran al TCB de G1 a G5.} No comparten nada con un slot, con su invitado, con el gemelo, con la red ni con el escritorio (\cod{check\_\allowbreak{}sdf.py}, I15 e I16, con defectos plantados). Si \cod{sotfs} se compromete, lo que se pierde es la evidencia: puede borrarla, alterarla o inventarla, y puede mentirle a \cod{sotsh} (que sanea el texto). No gana un camino a un slot ni a la red. Si se compromete el driver, además tiene DMA.
+\item \emph{\cod{mercury\_\allowbreak{}shadow} no ganó un camino al disco.} El \cod{.mrepro} lo persiste el gate. Era la alternativa barata (un canal de Shadow Twin a \cod{sotfs}) y se descartó: Shadow Twin procesa lo que contesta código legado y corre un intérprete; no tiene por qué poder escribir evidencia por su cuenta.
+\item \emph{\cod{shadow\_\allowbreak{}tick} no ve nada.} Sin regiones, sin dispositivo, un canal. Si se compromete, Shadow Twin pierde su watchdog o ve vencimientos de más: el slot real no depende de eso. \cod{timer\_\allowbreak{}driver} sigue siendo solo de la red (I18).
+\item \emph{LucAs no cambió.} 17 llamadas al sistema, en \cod{lucas\_\allowbreak{}slot.elf} y en \cod{twin\_\allowbreak{}slot.elf} (\cod{tests/\allowbreak{}check\_\allowbreak{}lucas\_\allowbreak{}syscalls.py}).
+\item \emph{Contratos.} Nuevos, en cabeceras nuevas: \cod{sot/\allowbreak{}evidence.h}, \cod{sot/\allowbreak{}verdict.h}, \cod{sot/\allowbreak{}fs\_\allowbreak{}ctl.h}, \cod{sot/\allowbreak{}shadow\_\allowbreak{}ctl.h}. Extendidos al final, sin mover nada: \cod{sot/\allowbreak{}mercury\_\allowbreak{}status.h} (señuelos por clase y por slot; hay un \cod{\_\allowbreak{}Static\_\allowbreak{}assert} sobre el tamaño de v0.2) y \cod{sot/\allowbreak{}mercury\_\allowbreak{}events.h} (tres clases de evento). \cod{sot/\allowbreak{}stream.h} solo ganó una nota. \cod{sot/\allowbreak{}ring.h} no se tocó. Toda región nueva de un contrato tiene un solo escritor (I8), y fuera de los contratos ninguna región tiene dos escritores salvo las del protocolo de sDDF y la memoria de un invitado, listadas una por una (I17).
+\end{itemize}
+
+\textbf{Qué cambió en el TCB en v0.4.}
+
+\begin{itemize}
+\item \emph{\cod{comic} no cambió.} Ni el lenguaje, ni \cod{comic-rs}, ni \cod{comic.py}, ni comic-vm: \cod{git diff} sobre \cod{mercury/\allowbreak{}langsec/\allowbreak{}comic*} y \cod{cvm/\allowbreak{}} está vacío. Hay dos gramáticas más, que pasan por los mismos generadores y las mismas pruebas diferenciales. El costo de no tocarlo es el punto siguiente.
+\item \emph{Hay validación escrita a mano en el camino de un mensaje, por primera vez.} \cod{mercury/\allowbreak{}dnp3/\allowbreak{}dnp3\_\allowbreak{}link.c} (unas cien líneas: CRC-16, corte en bloques, registro) está en el TCB de G1 y G2 para el slot 2. Es lógica pura, sin estado, y se prueba en el host contra un modelo independiente en Python, trama por trama y offset por offset; no está verificada, y es una sola implementación en el sistema: el oráculo comic-vm de Shadow Twin pasa por ese mismo código, así que su segunda opinión vale para la parte generada del contrato y no para los CRC. Está dicho así en \cod{audit\_\allowbreak{}dnp3.c}.
+\item \emph{\cod{mercury\_\allowbreak{}gate} cambió de forma una vez y no creció en estado.} \cod{gate.c} ya no nombra un protocolo: delimitación, contratos, clase de cada pedido, correlación y respuestas propias salen de un descriptor por slot (\cod{proto.h}), con funciones puras. No hay un \cod{if (protocolo == ...)} y no hay ninguna máquina de estados de protocolo nueva: de un pedido se recuerda, como antes, solo lo que su respuesta tiene que repetir. Lo nuevo que hay que creerle: que usa el descriptor del slot de la conexión y de ningún otro (lo prueba \cod{gate\_\allowbreak{}test.c}: los mismos bytes, otro puerto, otro veredicto).
+\item \emph{Una regla de correlación más laxa, solo para DNP3.} La respuesta puede corresponder a un pedido pendiente que no es el más viejo. No amplía G2 (la respuesta sigue teniendo que pertenecer al contrato y a un pedido de esa conexión), pero un slot comprometido puede elegir a cuál de sus pedidos pendientes contestar.
+\item \emph{Los señuelos de DNP3 se validan todos.} También las negativas a un pedido fuera de contrato pasan por el contrato de salida. Para Modbus esas negativas siguen sin validarse (una excepción a una función desconocida lleva una función que el contrato de salida no enumera): es deuda anterior a v0.4, ahora a la vista en \cod{proto.h}.
+\item \emph{LucAs no cambió.} \cod{lucas.c} es el mismo servidor, compilado cuatro veces (slot 0, slot 2 y sus dos gemelos) con otra identidad, otro contrato en las cápsulas y otra imagen de invitado. Las cuatro variantes atienden 17 llamadas (\cod{tests/\allowbreak{}check\_\allowbreak{}lucas\_\allowbreak{}syscalls.py}). Lo que necesitaba el invitado DNP3 se resolvió en su libc mínima, no en LucAs.
+\item \emph{El invitado DNP3 no entra al TCB.} opendnp3 es el código que se confina. Lo que este repositorio le agrega para que corra (un ejecutor, la salida por socket, lo mínimo de C++) está en el mismo proceso y vale lo mismo: nada.
+\item \emph{Shadow Twin creció y sigue fuera del TCB.} Dos gemelos, dos contratos en comic-vm y un descriptor por protocolo. \cod{twin\_\allowbreak{}slot\_\allowbreak{}2} no comparte nada con el slot 2, con el otro gemelo, con la red ni con el escritorio (\cod{check\_\allowbreak{}sdf.py}, I19, con defectos plantados).
+\item \emph{Una cápsula lleva hasta 292 bytes} (una trama DNP3 entera) en lugar de
+\begin{enumerate}
+\item Es una cota de la implementación: el formato MCP1 no cambió.
+\end{enumerate}
+\item \emph{Contratos.} \cod{sot/\allowbreak{}mercury\_\allowbreak{}events.h} ganó \cod{SOT\_\allowbreak{}MEV\_\allowbreak{}STATUS\_\allowbreak{}STAGE} y el nombre con que se muestra un rechazo de una etapa previa al reconocedor; lo anterior no se movió. \cod{sot/\allowbreak{}evidence.h} solo ganó comentarios. \cod{layout.h} ganó el slot 2 y su puerto. \cod{sot/\allowbreak{}ring.h} no se tocó. Las regiones nuevas (flujo, control y ventana del slot 2; flujo y control de su gemelo) tienen un solo escritor (I8).
+\end{itemize}
+
+\textbf{Qué cambió en el TCB en v0.6.} Nada para G1 a G5, y bastante para la evidencia.
+
+\begin{itemize}
+\item \emph{\cod{sotfs} sigue fuera del TCB de G1 a G5, y el SDF no cambió.} No hay PD, región ni canal nuevos: sotDB es código dentro de \cod{sotfs}. Lo que sí cambió es cómo usa el procesador (espera al disco mirando la cola), y por eso hay una invariante nueva, I20, con cuatro defectos plantados: el driver de bloques, el gate y la red tienen más prioridad que \cod{sotfs}, su presupuesto es menor que su período, y tiene la pila que el motor necesita. Con eso, un \cod{sotfs} que espera, se cuelga o entra en pánico no demora a la frontera.
+\item \emph{La base de confianza de la evidencia creció.} Para creer que un \cod{.mrepro} o un blob que entrega \cod{fs} es el que se guardó hay que creerle, además de a lo de v0.3: al motor de sotDB (\cod{core/\allowbreak{}sotdb/\allowbreak{}src/\allowbreak{}}, unas 2.300 líneas de Rust sin \cod{unsafe}), a su SHA-256 propio, a su frontera con C (\cod{core/\allowbreak{}sotdb/\allowbreak{}ffi/\allowbreak{}}, unas 570 líneas, ocho bloques \cod{unsafe} en un archivo), a \cod{store.c}, y a lo que \cod{rustc} enlaza de \cod{core} y \cod{compiler\_\allowbreak{}builtins}. Antes era un CRC64 y unas 800 líneas de C. A cambio la evidencia tiene lo que no tenía: lectura por clave, reemplazo atómico y un hash criptográfico por página desde una raíz que se puede anotar.
+\item \emph{Un pánico del motor detiene a \cod{sotfs}} y nada más: no reinicia, no vuelve a escribir. Es una pérdida de persistencia, no de aislamiento.
+\item \emph{Contratos.} \cod{sot/\allowbreak{}fs\_\allowbreak{}ctl.h} ganó dos operaciones al final (36 y 37, fijar y verificar); las cuatro que había no cambiaron de número ni de argumentos. \cod{sot/\allowbreak{}evidence.h}, \cod{sot/\allowbreak{}ctl.h} y \cod{sot/\allowbreak{}ring.h} no se tocaron. Ninguna región compartida nueva.
+\end{itemize}
+
+\textbf{El perfil sin escritorio} (\cod{system/\allowbreak{}clementina\_\allowbreak{}nanovm.system}) es el slot 1 solo, con los mismos binarios de red, de Mercury y del VMM. Persigue G1, G2 y G4; G3 y G5 no aplican porque no tiene pantalla ni otro slot. \cod{serial\_\allowbreak{}term} ocupa el lugar de la terminal: por él pasan las órdenes del operador. No tiene disco, ni \cod{sotfs}, ni Shadow Twin: el mismo \cod{mercury\_\allowbreak{}gate.elf} trata a \cod{sotfs} como ausente y no persiste nada (\cod{check\_\allowbreak{}sdf.py}, N9). Los slots 0 y 2 están en la tabla del gate y figuran ausentes, porque este SDF no mapea sus anillos (N8, con dos defectos plantados); \cod{net\_\allowbreak{}stack} igual escucha en sus puertos y el gate cierra esas conexiones.
+
+Detalle y límites en \ruta{execution/\allowbreak{}sothyper/\allowbreak{}README.md}.
+
+\textbf{Lo que este modelo no cubre.}
+
+\begin{itemize}
+\item Canales encubiertos y de tiempo. Dentro del contrato un sotBox comprometido puede exfiltrar por los valores que devuelve y por cuándo contesta.
+\item El contenido. Un mensaje válido puede ser dañino: la gramática dice qué se puede decir, no si conviene. En DNP3 esto pesa más: los objetos son bytes opacos para el contrato, así que qué punto se opera, o qué objeto se lee, no lo mira nadie en la frontera. La atenuación corta por función, no por punto.
+\item Las secuencias. \cod{SELECT} seguido de \cod{OPERATE}, un mensaje en varios fragmentos, una respuesta no solicitada y su confirmación: son sesiones, y la frontera juzga mensajes (sección 6 y P-13).
+\item Denegación de servicio sobre el propio slot. Y, entre slots, la que pasa por lo que comparten. Desde v0.3 cada puerto tiene su cupo de conexiones, así que llenar uno no deja sin lugar a otro; pero los puertos siguen compartiendo un núcleo, el PD \cod{net\_\allowbreak{}stack} y su presupuesto de CPU, los fondos de segmentos y de buffers de lwIP y el anillo hacia el gate. Una inundación sobre un puerto puede demorar al otro. Los cupos aíslan lugares, no caudal. Un slot que no consume su anillo solo pierde sus propias conexiones.
+\item La evidencia frente a quien controla el disco o \cod{sotfs}. El CRC64 de la bitácora detecta cortes y daños accidentales; no es una firma. Un registro alterado con su CRC recalculado se acepta (la prueba de host lo muestra a propósito). En sotDB (v0.6) cada página lleva el SHA-256 en quien la apunta, así que un cambio parcial se detecta; pero la raíz no está firmada: quien reescribe la zona entera con hashes coherentes arma una base válida. Y \textbf{volver el disco, o solo el superbloque más nuevo, a un estado anterior no se detecta}: no hay contador ni ancla fuera del disco. Nada de lo persistido está firmado ni cifrado, y no hay hora: la frontera no tiene reloj.
+\item La evidencia que no llegó a escribirse. Persistir es de mejor esfuerzo: con el disco lento, lleno o ausente, o con \cod{sotfs} ocupado en una transacción o detenido, el gate descarta y cuenta. Ninguna de las dos zonas recupera espacio: cuando una se llena, deja de guardar lo suyo.
+\item Un deception que resista a un atacante paciente. Las tablas de señuelos no tienen estado: quien escribe y relee puede distinguir el señuelo del dispositivo. Desde v1.2 los slots señuelo imitan lo básico de la red y demoran sus respuestas (sección 3.16); lo que eso no cubre está en la sección 6.
+\item Canales encubiertos entre slots. No comparten memoria ni canales, pero sí el procesador, el gate y el compositor: G5 habla de alcance, no de interferencia de tiempo.
+\item La auditoría diferencial del slot 1: Shadow Twin no lo cubre.
+\item Disponibilidad entre extremos de un anillo. Cada región de un contrato tiene un solo escritor (lo comprueba \cod{check\_\allowbreak{}sdf.py}), así que un extremo no puede corromper el índice ni los datos del otro; sí puede dejar de producir o de consumir.
+\item Las claves de firma de desarrollo son públicas. Con claves locales, la semilla igual vive sin protección en la imagen de arranque.
+\item DMA: los drivers virtio le dan direcciones físicas al dispositivo y no hay IOMMU en esta configuración. Un driver comprometido puede pedirle al dispositivo que escriba donde quiera. Es una limitación seria y conocida de los sistemas de drivers en espacio de usuario sin IOMMU. Desde v0.3 hay un dispositivo más (el disco) y dos PDs más que manejan direcciones físicas: \cod{virtio\_\allowbreak{}blk\_\allowbreak{}drv}, que arma los descriptores, y \cod{sotfs}, que le pasa al driver la dirección de su buffer de datos. Las regiones de DMA del disco tienen dirección fija, están en \cod{system/\allowbreak{}} y \cod{layout.h} y no se superponen con las demás (\cod{check\_\allowbreak{}sdf.py}), que es todo lo que se puede decir sin IOMMU.
+\end{itemize}
+
+
+% ==========================================================================================
+\section{Qué está verificado formalmente y qué no}
+Primero el resumen, y después el detalle de cada renglón.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.255\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.234\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.239\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.272\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Pieza} & \textbf{Prueba formal} & \textbf{Verificación acotada} & \textbf{Solo pruebas} \\ \midrule \endhead
+Kernel seL4 & existe para otras configuraciones; \textbf{no para las dos que usamos} (abajo) &  &  \\
+Microkit, sDDF, libvmm, lwIP & no & no & las nuestras, de punta a punta \\
+Topología (SDF) & no & no & \cod{check\_\allowbreak{}sdf.py}: 22 invariantes sobre el mismo archivo que usa Microkit, con 96 defectos plantados en aarch64 y 74 en RISC-V \\
+Etapa de enlace de DNP3 & no & \textbf{CBMC}: toda trama que el formato admite, en sus 251 largos y con cualquier contenido & corpus de 474 tramas contra un modelo; fuzzing igual en tres arquitecturas \\
+Lector de RESP & no & \textbf{CBMC}: todo mensaje de hasta 20 bytes & 6.167 mensajes contra un modelo \\
+Máquinas de sesión (DNP3 y RESP) & no & \textbf{CBMC}: toda secuencia de 6 mensajes & \cod{session\_\allowbreak{}test}, \cod{gate\_\allowbreak{}test}, QEMU \\
+Reconocedores generados por comic & no & no en este árbol & dos front-ends, intérprete y nativo iguales; ver P-02 \\
+Anillos (\cod{sot/\allowbreak{}ring.h}) & no & \textbf{CBMC}: con el otro extremo hostil, en anillos de hasta 32 bytes (el sistema usa de 4 a 28 KiB); sin el orden de memoria & cada extremo con los permisos del SDF; QEMU \\
+Épocas de conexión (\cod{sot/\allowbreak{}stream.h}) & no & no & \cod{gate\_\allowbreak{}test}, slot hostil en QEMU \\
+Cápsulas (MCP1) & no & \textbf{CBMC}: qué se exige para aceptar una, y ningún acceso afuera; la criptografía, abstraída & vectores publicados y negativos \\
+Motor de sotDB & no & \textbf{Kani}: 26 propiedades de nodos, páginas de libres y superbloque, cada una con sus cotas; las transacciones, no & disco hostil, cortes en cada operación, modelo, fuzzing \\
+\cod{mercury\_\allowbreak{}gate} (\cod{gate.c}), Shadow Twin & no & no & \cod{gate\_\allowbreak{}test}, slot hostil en QEMU \\
+Z Server: lo que \cod{z\_\allowbreak{}core} acepta de la página de un cliente (\cod{zsurface.c}) & no & \textbf{CBMC}: toda página, cambiando en cada lectura, y toda región & host, slot hostil en QEMU \\
+Z Server: la escena de \cod{z\_\allowbreak{}wm}, a qué le pega el puntero y la copia final de píxeles & no & \textbf{CBMC}: escenas de hasta 6 superficies, vistas de 4, pantalla de 4x3 & host y QEMU \\
+Z Server: la política (\cod{wm.c}), el reinicio de \cod{z\_\allowbreak{}wm}, captura y portapapeles & no & no & host y QEMU, con \cod{z\_\allowbreak{}wm} muerto y colgado \\
+El resto de \cod{z\_\allowbreak{}core} y el puente Wayland & no & no & host y QEMU, con programas de verdad \\
+LucAs, dAVE, el VMM de sotHyper & no & no & host y QEMU \\
+Slots señuelo: huella de red, demora y excepciones (v1.2) & no & no & host, y en QEMU desde el otro extremo del cable \\
+Criptografía (Ed25519, SHA-256, SHA-512) & no & no & vectores publicados, y un verificador aparte en Python \\
+Evidencia firmada e imágenes de programa & no & no & host y QEMU \\
+\bottomrule
+\end{longtable}}
+
+Los casos y las cotas exactas de cada columna del medio están al final de esta sección, por versión. "Acotada" quiere decir eso: dentro de esas cotas, todas las entradas; fuera de ellas, nada.
+
+\textbf{Nada del código de este repositorio está verificado formalmente.} Desde v0.7 una parte chica tiene \emph{verificación acotada}, que es otra cosa: una herramienta recorrió todas las entradas dentro de unas cotas. Cuál, con qué cotas y qué queda afuera está al final de esta sección.
+
+Sobre el kernel, según la documentación de seL4 consultada el 2026-12-30 (\href{https://docs.sel4.systems/projects/sel4/verified-configurations.html}{configuraciones verificadas}, \href{https://sel4.systems/roadmap.html}{hoja de ruta}):
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.369\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.631\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Configuración} & \textbf{Estado} \\ \midrule \endhead
+AArch64, EL2, sin MCS, en las placas listadas & corrección funcional a nivel de C, integridad y confidencialidad \\
+RISC-V 64, sin MCS, sin hipervisor & lo mismo (sin fast path) \\
+MCS & "en curso"; la hoja de ruta da la verificación de C por completa en RISC-V y prevista para AArch64 en el tercer trimestre de 2027 \\
+SMP & sin verificar \\
+QEMU \cod{virt} & no figura entre las plataformas verificadas \\
+\bottomrule
+\end{longtable}}
+
+Y las dos que usa Clementina desde v0.5:
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.265\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.367\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.367\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Clementina v0.5} & \textbf{AArch64} & \textbf{RISC-V} \\ \midrule \endhead
+Kernel & seL4 16.0.0 binario del SDK de Microkit 2.3.0, sin modificar & el mismo SDK, sin modificar \\
+Configuración & \cod{qemu\_\allowbreak{}virt\_\allowbreak{}aarch64}, EL2, \textbf{MCS}, un núcleo, variante \textbf{debug} & \cod{qemu\_\allowbreak{}virt\_\allowbreak{}riscv64}, modo S, \textbf{MCS}, un núcleo, \textbf{con coma flotante}, sin extensión H, variante \textbf{debug} \\
+¿Hereda la prueba? & \textbf{No.} & \textbf{No.} \\
+\bottomrule
+\end{longtable}}
+
+En AArch64 no la hereda por tres razones independientes: Microkit usa siempre MCS, cuya prueba para AArch64 no está terminada; QEMU \cod{virt} no es una plataforma verificada; y la variante debug agrega llamadas de depuración que quedan fuera de toda prueba. Además, las pruebas de seL4 asumen correctos el código de arranque, el ensamblador, el hardware y el DMA, y ninguna configuración verificada cubre IOMMU.
+
+\textbf{En RISC-V tampoco, y conviene decirlo con el mismo cuidado}, porque es la arquitectura donde la puerta está más cerca. Lo que dice la documentación de seL4 (las dos páginas de arriba, leídas el 2026-12-30) y lo que dice la configuración del kernel que trae el SDK (\cod{board/\allowbreak{}qemu\_\allowbreak{}virt\_\allowbreak{}riscv64/\allowbreak{}debug/\allowbreak{}include/\allowbreak{}kernel/\allowbreak{}gen\_\allowbreak{}config.h}):
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.225\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.420\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.356\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{} & \textbf{Configuraciones \cod{RISCV64} verificadas} & \textbf{El kernel de Clementina en RISC-V} \\ \midrule \endhead
+Plataforma & Ariane, Banana Pi BPI-F3, Cheshire, HiFive Premier P550, HiFive Unleashed, PolarFire Icicle, Star64, Rocketchip (dos variantes) & \textbf{QEMU \cod{virt}}, que no está en esa lista \\
+Coma flotante & \textbf{no} & \textbf{sí} (\cod{CONFIG\_\allowbreak{}HAVE\_\allowbreak{}FPU}, extensiones F y D) \\
+Modo hipervisor & no & no (coincide) \\
+Planificador & clásico; MCS figura aparte, como verificación "en curso" & \textbf{MCS} (\cod{CONFIG\_\allowbreak{}KERNEL\_\allowbreak{}MCS}) \\
+Variante & sin depuración ni impresión & \textbf{debug}, con impresión por el kernel \\
+Propiedades & corrección funcional a nivel de C (sin fast path), integridad y confidencialidad & ninguna heredada \\
+\bottomrule
+\end{longtable}}
+
+Son cuatro razones, cada una suficiente por sí sola: la plataforma, la coma flotante, MCS y la variante debug. Sobre MCS hay que ser preciso, porque es la frase que más invita a exagerar. La hoja de ruta dice "C verification completed for RISC-V" para las extensiones MCS; la página de configuraciones verificadas, el mismo día, sigue describiendo las configuraciones con MCS como "ongoing MCS verification" y no les atribuye integridad ni confidencialidad. Lo que se puede afirmar es eso y nada más: que la prueba de corrección funcional de MCS para RISC-V está anunciada como terminada, para una configuración que no es esta.
+
+\textbf{Lo que no se pudo confirmar}, y por eso no se afirma: qué versión de seL4 y qué opciones exactas cubre esa prueba de MCS (el archivo \cod{RISCV64\_\allowbreak{}MCS\_\allowbreak{}verified.cmake} no está en el SDK, que trae el kernel ya compilado); si el kernel 16.0.0 del SDK coincide con el código que se verificó; y si alguna de las placas RISC-V del SDK de Microkit se puede construir, con MCS, en una configuración verificada. La variante \cod{release} del SDK para esta placa apaga la depuración y la impresión, pero sigue siendo QEMU \cod{virt}, con coma flotante: tampoco hereda.
+
+Lo que cambia con v0.5 no es que algo quede verificado: es que el sistema \textbf{ya corre} en la arquitectura donde eso puede pasar primero, y que lo que lo separa de una configuración verificada está fuera de este repositorio (la placa y las opciones del kernel del SDK), no adentro.
+
+Lo que sí se conserva es la \emph{elegibilidad}: el kernel es el binario de upstream, sin un solo parche, en las dos arquitecturas. Cuando la prueba de MCS para AArch64 esté completa, un sistema Microkit sobre una placa verificada podrá apoyarse en ella sin que haya que cambiar este repositorio. Para RISC-V esa puerta está más cerca, y fue el motivo para llevar el sistema a \cod{rv64gc} (P-08, hecho en v0.5 sobre QEMU).
+
+Lo que el proyecto tiene en lugar de pruebas formales es evidencia de otro tipo, con su alcance a la vista:
+
+\begin{itemize}
+\item Los dos front-ends de comic dan salidas idénticas byte a byte, y los cuatro backends coinciden sobre corpus generados (\cod{tests/\allowbreak{}langsec.sh}), también para los dos contratos de DNP3. Lo escribió el mismo autor: un malentendido compartido de la especificación no se detecta.
+\item CBMC cerraba seguridad de memoria del reconocedor C para tres contratos en MercuriOS. Desde v0.7 se corre acá, en su contexto, el de las cápsulas (\cod{mcp1\_\allowbreak{}envelope}); los de Modbus y los de DNP3, no.
+\item Las invariantes del grafo, incluida la de un solo escritor por región de contrato y la separación entre slots y entre gemelos, se comprueban sobre el SDF. Es alcanzabilidad sobre un grafo no dirigido: conservadora, pero un chequeo, no una prueba (P-12).
+\item La separación entre slots dentro de \cod{mercury\_\allowbreak{}gate} (ruteo, claves, secuencias, atenuación, conexiones ajenas, y desde v0.4 el protocolo de cada uno) se prueba en el host contra el gate real, con casos elegidos a mano. No hay fuzzing ni modelo.
+\item Que LucAs atiende 17 llamadas se lee de sus cuatro binarios. Eso dice cuántas son, no que estén bien implementadas.
+\item Los tres slots, los dos protocolos, Shadow Twin sobre los dos slots LucAs y la ventana de la nanoVM se prueban de punta a punta en QEMU, en un solo arranque.
+\end{itemize}
+
+Lo que v0.2 \textbf{no} agrega: ninguna prueba sobre libvmm, sobre el kernel invitado ni sobre el túnel Wayland más allá de sus pruebas de host. El diseño no depende de que sean correctos (sección 5), y esa independencia es lo único que se afirma de ellos.
+
+\subsection{Lo que agrega v0.3, y sus límites}
+Tampoco acá hay nada verificado formalmente. Lo que hay:
+
+\begin{itemize}
+\item \emph{sotFS.} El formato y el WAL se prueban en el host con el mismo \cod{sotfs.c} del PD contra un archivo: corte de la escritura en cada sector posible, sectores persistidos fuera de orden, bits cambiados, un dispositivo que informa escrituras que no hizo, disco lleno. Es una lista de casos, no un modelo de fallas: el dispositivo de la prueba escribe cada sector entero o no lo escribe, y un medio que deje sectores a medio escribir no está modelado. Dos lecturas independientes del formato (una en C dentro de esa prueba, otra en Python en \cod{tests/\allowbreak{}sotfs\_\allowbreak{}image.py}) coinciden con la del sistema; las tres las escribió el mismo autor.
+\item \emph{Punto de durabilidad.} Un registro está persistido cuando su grupo se escribió, se releyó del dispositivo y coincide. sotFS no le pide al dispositivo que vacíe sus cachés: que lo releído sobreviva a un corte de energía depende del almacenamiento que haya debajo. En QEMU se probó cerrando QEMU entre arranques, no cortándole la energía al anfitrión.
+\item \emph{Integridad.} CRC64 encadenado, no criptográfico. Si un registro del medio se daña, la bitácora termina ahí y lo que seguía no se lee aunque esté sano.
+\item \emph{Persistencia de punta a punta.} \cod{tests/\allowbreak{}persist\_\allowbreak{}two\_\allowbreak{}boots.py} arranca QEMU tres veces: escribe un \cod{.mrepro} real, lo lee en el segundo arranque con el mismo disco, y en el tercero comprueba que un bit cambiado hace que no se entregue. Lo que la prueba lee es el serie de depuración, donde \cod{sotfs} repite lo que entrega; no lee la ventana de \cod{sotsh}.
+\item \emph{Watchdog del gemelo.} Se prueba con un cuelgue provocado por un gancho de prueba (se le retiene el fin de flujo), no con un legado que se cuelga solo: no se encontró un mensaje que cuelgue a libmodbus. El tiempo es una cota inferior derivada de la planificación de MCS; no se midió su precisión más allá de que el vencimiento no llega antes del plazo.
+\item \emph{Diferencial "el gemelo acepta lo que el contrato rechaza".} Existe y es real (Tipo I, Protocol ID distinto de cero): es el que la prueba persiste. Los Tipo II a IV y los vencimientos también generan \cod{.mrepro}, pero no hay una entrada conocida que los produzca con este legado, así que ese camino solo se prueba en el host, con la prueba haciendo de Shadow Twin.
+\item \emph{Señuelos.} Que toda respuesta señuelo es un mensaje que el contrato de salida acepta se comprueba dos veces: el gate la valida antes de mandarla y \cod{gate\_\allowbreak{}test.c} recorre las ocho funciones en sus cantidades extremas. No se probó contra una herramienta de reconocimiento real.
+\item \emph{Cupos.} La separación de lugares se prueba en el host y por la red. No se midió qué le pasa al otro puerto bajo una inundación sostenida.
+\item \emph{Reinicios de la nanoVM.} Tres seguidos, sin conexiones entrando mientras el invitado arranca. Con conexiones entrando durante el arranque el invitado nuevo puede quedar sin recibir tramas; está descripto, con cómo verlo, en \ruta{execution/\allowbreak{}sothyper/\allowbreak{}README.md} y sigue abierto (P-09).
+\end{itemize}
+
+\subsection{Lo que agrega v0.4, y sus límites}
+Tampoco acá hay nada verificado formalmente. Lo que hay, y lo que quedó afuera a propósito:
+
+\begin{itemize}
+\item \emph{El contrato DNP3 es de un mensaje, y de un subconjunto.} Un fragmento de aplicación en un segmento de transporte en una trama de enlace. Queda afuera, como insumo de P-13 y no resuelto a mano en \cod{gate.c}:
+\begin{itemize}
+\item \textbf{El reensamblado de varios fragmentos} (y de varios segmentos de transporte). Un pedido o una respuesta que no entra en una trama no pertenece al contrato: un pedido así se corta y una respuesta así no sale. Una estación real con muchos puntos contesta en varios fragmentos; con este contrato, no pasa.
+\item \textbf{La secuencia \cod{SELECT} \ensuremath{\rightarrow} \cod{OPERATE}.} \emph{(Hecha en v0.8.)} Hasta v0.7 cada pedido se juzgaba solo y un \cod{OPERATE} pasaba aunque no hubiera habido \cod{SELECT}.
+\item \textbf{Las respuestas no solicitadas}, su confirmación y las funciones que las habilitan. Una respuesta no solicitada del slot se corta y se cuenta.
+\item \textbf{El modo confirmado de la capa de enlace y sus tramas de gestión} (\cod{RESET\_\allowbreak{}LINK\_\allowbreak{}STATES}, \cod{TEST\_\allowbreak{}LINK\_\allowbreak{}STATES}, \cod{REQUEST\_\allowbreak{}LINK\_\allowbreak{}STATUS}, \cod{ACK}, \cod{NACK}). \emph{(\cod{REQUEST\_\allowbreak{}LINK\_\allowbreak{}STATUS} pertenece desde v0.8.)} Hasta v0.7 un maestro que sondeaba el enlace para mantener viva la conexión TCP, como recomienda la norma, se quedaba sin ella en hardening. Las demás siguen afuera: admitirlas es escribir la máquina de estados del enlace.
+\item \textbf{La autenticación segura} (SAv5) y las funciones de archivo.
+\item \textbf{Los objetos.} Son bytes opacos: el contrato exige que haya lugar para un encabezado donde tiene que haberlo, y nada más. No valida grupo, variación, calificador ni rangos.
+\end{itemize}
+\item \emph{Los CRC están escritos a mano.} Ya está dicho en la sección 5; acá va el alcance de la evidencia. \cod{tests/\allowbreak{}host/\allowbreak{}dnp3\_\allowbreak{}link\_\allowbreak{}test.c} corre 430 tramas (202 que se aceptan, 64 que rechaza el enlace y 164 que rechaza el contrato) contra el veredicto, la etapa y el offset que calcula un modelo en Python que no comparte código con el sistema. Hay una negativa por cada campo y por cada uno de los 17 CRC de una trama de tamaño máximo. El CRC se compara con dos valores publicados. Es una lista de casos del mismo autor: no es fuzzing ni una prueba.
+\item \emph{El legado es viejo y no está solo.} opendnp3 2.0.1 es de 2014. Se eligió porque es la última serie que se compila sin la biblioteca estándar de C++, que un slot LucAs no puede correr. Corre con un ejecutor, una salida por socket y un soporte mínimo de C++ que son de este repositorio (unas 450 líneas) y con tiempo lógico: sus plazos no miden tiempo real. Lo que se observa del legado es opendnp3 más ese entorno.
+\item \emph{Los diferenciales.} Los tres de la sección 3.9 son reales y repetibles: \cod{tests/\allowbreak{}dnp3\_\allowbreak{}guest\_\allowbreak{}on\_\allowbreak{}linux.py} los fija contra el binario bajo \cod{qemu-aarch64}, sin el sistema, y \cod{smoke\_\allowbreak{}qemu.py} y \cod{persist\_\allowbreak{}two\_\allowbreak{}boots.py} los ven aparecer en vivo. Se encontraron mandándole al legado una lista de tramas mal formadas pero plausibles, una diferencia por vez; no hubo búsqueda automática ni minimización (P-06). De los tres, uno es una diferencia de conformidad del legado; otro, severidad del contrato; y el tercero, una función que el contrato admite y este legado no implementa.
+\item \emph{El gemelo del slot 2 se reinicia en cada muestra.} Así cada veredicto depende de una sola trama. Lo que se pierde es auditar secuencias: un \cod{OPERATE} nunca encuentra su \cod{SELECT} en el gemelo.
+\item \emph{Evidencia de tramas largas.} El formato de \cod{.mrepro} guarda hasta 260 bytes de entrada y 260 de respuesta (\cod{sot/\allowbreak{}evidence.h}, congelado). Una trama DNP3 puede medir 292. De una más larga que 260 el gate decide y Shadow Twin audita igual, pero no queda artefacto (se cuenta); de una respuesta del gemelo más larga se guarda el principio.
+\item \emph{La correlación.} Se prueba en el host, con el gate real y la prueba haciendo de slot: secuencia equivocada, dirección equivocada, no solicitada, CRC malo y una respuesta de otro protocolo no salen. No se probó contra un maestro DNP3 real ni con pedidos concurrentes.
+\item \emph{Los señuelos.} Cada uno se compara byte a byte, CRC incluidos, con la trama que arma el modelo en Python. No se probaron contra una herramienta de reconocimiento de DNP3.
+\item \emph{Nada de v0.4 depende de la arquitectura.} El contrato, la etapa de enlace, los descriptores, los señuelos y Shadow Twin son C y Rust sin nada de aarch64. v0.5 lo confirmó: se compilaron para RISC-V sin tocar una línea.
+\end{itemize}
+
+\subsection{Lo que agrega v0.5, y sus límites}
+Una segunda arquitectura, y ninguna prueba formal más que antes (la tabla del principio de esta sección dice por qué el kernel de RISC-V tampoco hereda la suya). Lo que hay:
+
+\begin{itemize}
+\item \emph{El mismo sistema, comprobado como el mismo.} \cod{tests/\allowbreak{}check\_\allowbreak{}sdf.py} compara el SDF de RISC-V con el de AArch64 PD por PD (R1): mismos mapeos, canales, prioridades y presupuestos. Lo que puede diferir está enumerado: el slot 1, dónde está cada dispositivo, los registros del reloj y quién le da al driver de GPU la dirección de sus registros. Es una comparación de dos archivos escritos a mano, no una derivación de uno a partir del otro.
+\item \emph{Cada SDF contra su máquina.} Dónde está cada transporte virtio, con qué IRQ y con qué disparo, cuál es el reloj, y que el DMA cae en RAM que el kernel no administra, se comprueba contra el device tree de la placa (B1 a B3), con defectos plantados en las dos. El device tree es el que trae sDDF y, si está instalado, el que genera el propio QEMU. Es un chequeo contra la descripción de la máquina, no contra la máquina.
+\item \emph{LucAs en RISC-V atiende las mismas 17 llamadas}, leídas de sus cuatro binarios \cod{riscv64}, y sus dos invitados corren como procesos Linux bajo \cod{qemu-riscv64} haciendo solo esas. Eso dice que el servidor y los invitados se entienden con la ABI de Linux de esa arquitectura en los casos que las pruebas ejercitan; la falta \cod{UnknownSyscall} del \cod{ecall} se probó en QEMU, no en un procesador.
+\item \emph{El corte vertical corre de punta a punta en QEMU \cod{virt} RISC-V}: los dos slots LucAs, los dos protocolos, Shadow Twin con sus dos gemelos y su watchdog, los cupos, el escritorio y la persistencia entre arranques (\cod{tests/\allowbreak{}smoke\_\allowbreak{}qemu.py}, \cod{tests/\allowbreak{}persist\_\allowbreak{}two\_\allowbreak{}boots.py}, las mismas pruebas que en AArch64, con lo del slot 1 informado como omitido).
+\item \emph{Lo que no hay en RISC-V.} \textbf{sotHyper}: libvmm 0.2.0 solo tiene AArch64 y x86-64, y el kernel del SDK para esta placa no trae la extensión H. No se inventó un reemplazo: el slot 1 no existe ahí, y con él faltan el cliente Wayland real y todo lo que se prueba a través de sus ventanas (arrastre, apilado, segunda ventana). \cod{wayland\_\allowbreak{}bridge} se sigue probando en el host, con el cliente compilado para \cod{riscv64}, pero ningún PD de esa imagen lo enlaza.
+\item \emph{El reloj no es el mismo.} En AArch64 \cod{timer\_\allowbreak{}driver} usa el temporizador genérico de la CPU; en RISC-V, el RTC goldfish, un dispositivo de QEMU sin equivalente en hardware. Solo lo usa \cod{net\_\allowbreak{}stack} para lwIP. El tiempo de Shadow Twin (\cod{shadow\_\allowbreak{}tick}) no cambió: sale de la planificación de MCS.
+\item \emph{DMA.} Sigue sin IOMMU en las dos. En RISC-V las regiones de dirección fija están por encima de los 4 GiB: los drivers de red y de bloques de sDDF y el de entrada, propio, trabajan con esas direcciones en QEMU, y no se probó ninguna otra cosa. Las de la GPU no tienen dirección fija: Microkit las toma de la RAM del kernel, por debajo de los 4 GiB, igual que antes.
+\item \emph{Se probó en QEMU 11.1.4 con emulación TCG, en una máquina.} Ningún hardware RISC-V. Las mediciones de la sección 9 son de esa emulación.
+\end{itemize}
+
+\subsection{Lo que agrega v0.6, y sus límites}
+sotDB dentro de \cod{sotfs}. \textbf{Nada de esto está verificado formalmente} (partes del motor tienen verificación acotada desde v0.7; su frontera con C y \cod{store.c}, no). Lo que hay son pruebas, y esto es lo que cubren y lo que no.
+
+\begin{itemize}
+\item \emph{El motor.} Rust \cod{no\_\allowbreak{}std} con \cod{\#![forbid(unsafe\_\allowbreak{}code)]}: que no lee ni escribe fuera de rango lo da el lenguaje para todas las ejecuciones; todo lo demás (que el commit es atómico, que no pierde ni inventa claves, que detecta toda página dañada) son pruebas de host: un disco simulado que entre barreras pierde, reordena o rompe escrituras, con un corte en cada operación; un modelo de referencia; corrupción de cada página; fuzzing propio sin guía de cobertura; y 15 defectos plantados que la batería tiene que detectar (\ruta{core/\allowbreak{}sotdb/\allowbreak{}README.md}). La batería corta está en \cod{make test}; la larga y los defectos plantados se corren a mano.
+\item \emph{La frontera con C.} Ocho bloques \cod{unsafe} en \cod{core/\allowbreak{}sotdb/\allowbreak{}ffi/\allowbreak{}raw.rs}, contados por una prueba. Que sean correctos depende de que \cod{sotfs} cumpla el contrato de \cod{sotdb.h} (punteros, longitudes, un solo hilo), y eso se revisó leyendo, no con una herramienta: Miri no está instalado.
+\item \emph{El almacén} (\cod{store.c}) se prueba en el host con el motor de verdad: una falla en cada operación del dispositivo, en tres variantes (corte con la escritura perdida, corte con la escritura a medias, falla pasajera), deja el estado anterior entero o el nuevo entero; un bit cambiado en cada página nunca entrega un dato incorrecto.
+\item \emph{Dos lecturas independientes del formato de sotDB}: el verificador en Rust de la batería del motor, y \cod{tests/\allowbreak{}sotfs\_\allowbreak{}image.py} en Python, que se prueba contra una base escrita por el motor (misma raíz, y rechaza un bit cambiado en cada página del árbol) y con la que las pruebas de QEMU leen el disco. Las dos, y el motor, las escribió el mismo autor.
+\item \emph{\cod{barrier} no es una promesa del medio.} sotDB supone que, cuando \cod{barrier} vuelve, lo escrito es estable. \cod{sotfs} manda un pedido de vaciado y espera su respuesta, pero no se comprobó ni se afirma que ese pedido tenga efecto en el medio. La durabilidad que hay es la de v0.3, página por página: el dispositivo dio la escritura por completa y al releerla devolvió lo mismo. Se probó matando a QEMU con una transacción a medio escribir (al reabrir está la última generación confirmada, entera, en las dos arquitecturas). \textbf{No se probó, y no se afirma nada, ante un corte de energía del anfitrión ni sobre hardware}: ahí puede faltar la última transacción o quedar un superbloque que apunta a páginas que no llegaron, cosa que se detecta al leer y no se repara.
+\item \emph{El rollback completo del disco sigue sin detectarse}, y el de un solo superbloque tampoco: se abre una generación anterior coherente y \cod{fs verify} la da por buena. Lo dejan asentado una prueba de host y una de QEMU. La raíz que muestra \cod{fs verify} identifica el contenido; compararla con una anotada en otro lado es la única defensa y es manual. No hay firma (queda para la evidencia firmada de más adelante).
+\item \emph{\cod{fs verify}} recorre el árbol de claves, no la cadena de páginas libres (que se verifica al usarla), y cuesta una bajada desde la raíz por clave.
+\item \emph{Un disco con el formato de v0.3 a v0.5 no se migra}: no se monta y no se toca (probado en el host y en QEMU: ni un byte escrito).
+\item \emph{La espera síncrona al disco} se apoya en la planificación de MCS (ceder el procesador hasta el período siguiente). En QEMU cada operación de sotDB esperó un período de 10 ms. No se midió en otro lado, y con un disco que no contesta \cod{sotfs} tarda unos 5 segundos en darlo por perdido.
+\item \emph{La pila.} El camino entero de sotDB usó unos 10 KiB de los 64 KiB del PD, medido en el host (x86-64) con la misma biblioteca; no se midió en el binario del PD.
+\item \emph{Se probó en QEMU 11.1.4 con emulación TCG, en una máquina}, en las dos arquitecturas.
+\end{itemize}
+
+\subsection{Lo que agrega v0.7, y sus límites}
+Verificación acotada de lo que está escrito a mano en la frontera y del motor de sotDB, y tres defectos menos. \textbf{Sigue sin haber ninguna prueba formal.} La diferencia importa: CBMC y Kani exploran \emph{todas} las entradas dentro de unas cotas, no una muestra como una prueba, pero fuera de esas cotas no dicen nada, y miran el código fuente con su propio modelo de la máquina, no el binario ni el compilador. Se corren con \cod{make verify}, aparte de \cod{make test}; las herramientas están fijadas en \cod{third\_\allowbreak{}party/\allowbreak{}verify.lock}.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.253\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.127\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.310\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.310\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Qué} & \textbf{Herramienta} & \textbf{Qué se comprobó} & \textbf{Con qué cotas} \\ \midrule \endhead
+\cod{mercury/\allowbreak{}dnp3/\allowbreak{}dnp3\_\allowbreak{}link.c} & CBMC 6.11.0 & ningún acceso fuera de los buffers, que miden lo justo, y ninguna cuenta desborda; la delimitación no pasa de lo que hay; desarmar una trama y rearmarla da la misma, CRC incluidos & \textbf{todas} las tramas que el formato admite: los 251 largos de datos de usuario, con cualquier contenido \\
+\cod{sot/\allowbreak{}ring.h} & CBMC & con el otro extremo hostil (su índice vale cualquier cosa, y otra en cada lectura): ningún acceso afuera, nadie escribe la región ajena, un índice imposible se descarta; y entre dos extremos honestos, FIFO & anillos de hasta 32 bytes de datos (23 para FIFO). El sistema usa de 4 a 28 KiB \\
+cápsulas MCP1 (\cod{capsule\_\allowbreak{}open.c}, \cod{capsule\_\allowbreak{}seal.c} y el reconocedor generado) & CBMC & ningún acceso afuera; qué se exige para aceptar; que un rechazo no cambia la secuencia; y que lo sellado se abre & cápsulas de cualquier largo hasta el máximo más 8 bytes. \textbf{Ed25519 y SHA-256 abstraídos}: de ellos no se afirma nada \\
+el motor de sotDB (\cod{format.rs}, \cod{io.rs}, \cod{node.rs}, \cod{wide.rs}, \cod{freelist.rs}, \cod{superblock.rs}) & Kani 0.69.0 & ningún pánico ni desborde al leer bytes cualesquiera; qué cumple un nodo, una página de libres o un superbloque que se acepta; que partir un nodo deja dos mitades válidas; las dos reglas de reciclado de páginas; y que el asignador conserva su invariante & la partición, para \textbf{cualquier cantidad de entradas}; las reglas de reciclado y la lectura de enteros, para todos los valores; el resto, nodos de 2 o 3 entradas y claves de 1 o 2 bytes. La tabla completa está en \ruta{core/\allowbreak{}sotdb/\allowbreak{}README.md} \\
+\bottomrule
+\end{longtable}}
+
+Cada arnés dice en su encabezado qué comprueba, y cada familia tiene defectos plantados que tiene que encontrar (\cod{make verify-mutants}: 25 de CBMC y 16 de Kani). Un caso que se queda sin tiempo o memoria cuenta como falla.
+
+Lo que esto \textbf{no} dice:
+
+\begin{itemize}
+\item \emph{El orden de la memoria.} CBMC modela una memoria secuencialmente consistente. Que las barreras de \cod{sot/\allowbreak{}ring.h} alcancen en AArch64 y en RISC-V no lo comprueba ninguna herramienta acá; lo sostienen la lectura del código y que las pruebas corren en las dos.
+\item \emph{Los anillos de verdad.} El código es el mismo para cualquier capacidad y toda posición se enmascara con ella, pero que lo comprobado con 32 bytes valga con 28 KiB es un argumento, no un resultado.
+\item \emph{El resto de la frontera.} \cod{gate.c}, los descriptores de protocolo, los señuelos, LucAs, el VMM, Shadow Twin, \cod{store.c} y la frontera de sotDB con C tienen pruebas y nada más.
+\item \emph{Que DNP3 esté bien entendido.} Desarmar y rearmar son inversas; que el CRC sea el de la norma lo dicen dos valores publicados.
+\item \emph{El motor de sotDB entero.} \cod{db.rs} (transacciones, commit, propagación), SHA-256 y la frontera con C no pasaron por Kani; ni nodos con más entradas que las de la tabla. Varias funciones se reemplazan por otra que permite lo mismo o más; que el reemplazo sea válido es un argumento escrito al lado.
+\end{itemize}
+
+Los tres defectos:
+
+\begin{itemize}
+\item \emph{El asignador de páginas de sotDB se quedaba sin lugar.} Lo encontró Kani, y es la clase de cosa para la que sirve: el arnés necesitaba suponer algo que el motor no garantizaba. Después de cientos de cambios chicos con una generación fijada (\cod{fs snapshot}), un cambio grande fallaba con un error interno aunque el disco estuviera casi vacío. No dañaba nada: la transacción se abortaba y lo confirmado seguía entero. Está arreglado, con su regresión.
+\item \emph{La carrera al reusar un lugar está cerrada.} Un registro que llegaba tarde, de una conexión anterior, se aplicaba a la que ocupaba el lugar en ese momento. Cada conexión lleva ahora una época (\cod{sot/\allowbreak{}stream.h}) y lo que viene con otra se descarta. Vale entre \cod{net\_\allowbreak{}stack} y el gate, y entre el gate y los tres slots. La época no autentica: un slot puede mentir sobre las suyas, y solo se perjudica a sí mismo.
+\item \emph{Un slot comprometido se prueba en el sistema de verdad.} Hasta v0.6 solo en el host. \cod{tests/\allowbreak{}hostile\_\allowbreak{}slot\_\allowbreak{}qemu.py} pone un PD hostil en el lugar del slot 2, con las mismas capacidades, y lo hace atacar al gate, al compositor y a \cod{sotsh} de trece maneras; los demás slots siguen contestando y, cuando escribe donde el SDF no lo deja, falta él solo. \textbf{Es una lista de ataques elegidos a mano, no una búsqueda}: que no haya otro camino lo dicen las invariantes del SDF. Tampoco mide canales laterales. Con el anillo lleno sin parar, el pedido más lento de un vecino tardó menos de 0,2 s; es una medición en QEMU con la máquina libre, no una garantía de tiempo.
+\end{itemize}
+
+\subsection{Lo que agrega v0.8, y sus límites}
+Estado de sesión acotado, un tercer protocolo y verificación acotada de las dos cosas. Tampoco acá hay pruebas formales.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.269\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.135\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.330\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.267\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Qué} & \textbf{Herramienta} & \textbf{Qué se comprobó} & \textbf{Con qué cotas} \\ \midrule \endhead
+la tabla de sesión de DNP3, con el motor que la interpreta & CBMC & un \cod{OPERATE} pasa \textbf{si y solo si} antes hubo su \cod{SELECT}, con la misma marca y la misma clave, después su confirmación, y ningún otro pedido en el medio & toda secuencia de 6 mensajes de cualquier clase \\
+la tabla de sesión de RESP & CBMC & ningún pedido pasa con otro sin contestar, y ninguna respuesta sale si no es de la clase del pendiente & toda secuencia de 6 mensajes \\
+el motor (\cod{session.c}) & CBMC & ningún acceso fuera de la tabla ni de la clave; lo que ninguna regla nombra no pasa & cualquier tabla de 3 reglas; claves de hasta 6 bytes, y las que no entran \\
+\cod{mercury/\allowbreak{}resp/\allowbreak{}resp\_\allowbreak{}wire.c} & CBMC & ningún acceso fuera del mensaje ni del registro; delimitar y reconocer no se contradicen & cualquier mensaje de hasta \textbf{20 bytes}; el contrato admite hasta 292 \\
+\bottomrule
+\end{longtable}}
+
+\begin{itemize}
+\item \emph{Lo que se verificó es la máquina, no el protocolo.} Que \cod{proto\_\allowbreak{}dnp3.c} arme bien el evento de cada mensaje (qué es la secuencia, qué son los objetos) lo sostienen 17 casos de \cod{gate\_\allowbreak{}test.c} y lo que se ve en QEMU, no una herramienta.
+\item \emph{No hay tiempo.} La norma de DNP3 le pone un plazo a la selección. El gate no tiene reloj: el plazo lo sigue haciendo cumplir la estación.
+\item \emph{Es más estricto que la norma en un caso.} Una estación contesta de nuevo un \cod{OPERATE} repetido, por si se perdió la respuesta. Acá el segundo no pasa, porque su \cod{SELECT} ya se usó. Sobre TCP una respuesta no se pierde sin que se pierda la conexión, así que en la práctica no debería importar.
+\item \emph{RESP sin encadenar.} Un cliente que manda varios comandos sin esperar se queda sin conexión. Redis lo permite y es una forma común de usarlo.
+\item \emph{RESP es un subconjunto chico}, de RESP2: sin transacciones, sin suscripciones, sin arreglos en las respuestas, sin autenticación. Las claves y los valores son bytes opacos: el contrato acota su largo, no su contenido.
+\item \emph{El legado de RESP es en parte nuestro.} El lector es hiredis sin modificar; los comandos y el almacén los escribimos para esto. El hallazgo de Shadow Twin sale de cómo el lector entrega lo que lee, no de un servidor de verdad.
+\item \emph{Las respuestas de la secuencia no se auditan con el gemelo.} Un gemelo recién arrancado no sabe qué hubo antes: de lo que la sesión corta solo se vuelve a juzgar el contrato.
+\item \emph{El modelo independiente es del mismo autor.} \cod{tests/\allowbreak{}resp\_\allowbreak{}vectors.py} juzga 6167 mensajes con otra técnica que el lector en C, y coinciden en todos. Un malentendido compartido de RESP no se vería.
+\end{itemize}
+
+\subsection{Lo que agrega v0.9, y sus límites}
+Nada de esto se verificó con una herramienta: lo sostienen pruebas, con defectos plantados donde se dice.
+
+\begin{itemize}
+\item \emph{dAVE cubre servicios de consola y red hechos para él, no Windows.} 20 funciones; ni ventanas, ni la biblioteca de C de Microsoft, ni hilos, ni archivos, ni x86. El programa que corre lo escribimos para esto: no se probó ningún ejecutable de terceros, y es de esperar que casi ninguno arranque. El detalle está en su README.
+\item \emph{Qué programas de Linux corren en el escritorio.} Se probaron dos, \cod{havoc} y \cod{swayimg}. No se probó ninguno hecho con GTK, Qt o SDL, y a los primeros dos les faltan interfaces del compositor (popups, \cod{wl\_\allowbreak{}output}, subsuperficies). Tampoco hay portapapeles entre programas, ni aceleración, ni sonido.
+\item \emph{Es lento.} Los píxeles cruzan una consola virtio. No se midió. Alcanza para una terminal o una imagen; no para video.
+\item \emph{Tres clientes por nanoVM, y es un número fijo}: cada uno pide sus regiones en el SDF.
+\item \emph{Los tres clientes comparten la nanoVM.} El compositor los separa entre sí; el Linux de adentro, no. Quien lo compromete los tiene a los tres.
+\item \emph{El contador de evidencia no es un ancla.} Sirve si alguien afuera verificó un paquete antes y se acuerda. Un disco devuelto a un estado que nadie vio no se nota, y un TPM o una memoria a prueba de retroceso, que lo resolverían, no hay.
+\item \emph{Un número puede saltearse}: si la máquina se corta entre confirmarlo y firmarlo, ese paquete no existe. El verificador lo dice como faltante, no como retroceso.
+\item \emph{Las claves de desarrollo son públicas.} Sin un directorio \cod{keys/\allowbreak{}} propio, las semillas \cod{sotfs} e \cod{images} se derivan de un texto que está en este repositorio: cualquiera firma. \cod{sotfs} lo dice en cada paquete.
+\item \emph{Una imagen vieja y bien firmada se acepta.} El slot informa la versión que carga y no recuerda la que hubo.
+\item \emph{Lo que se carga desde sotDB son los programas de los slots 3 y 4.} Los demás, y todos los contratos, siguen dentro de la imagen del sistema. El gemelo del slot 3 corre siempre el del sistema: si se carga otra versión, los diferenciales comparan dos versiones distintas.
+\item \emph{Las imágenes no entran por la red ni por la consola}: se escriben en el disco con la máquina apagada (\cod{tools/\allowbreak{}sotfs\_\allowbreak{}put.c}).
+\end{itemize}
+
+\subsection{Lo que agrega v1.0, y sus límites}
+Nada que corra: un cierre.
+
+\begin{itemize}
+\item \emph{Los contratos están congelados} (\ruta{COMPATIBILITY.md}), y una prueba compara lo que ven los compiladores con lo anotado. Compara tamaños, lugares y valores, no significados: un campo que pasa a querer decir otra cosa no se nota.
+\item \emph{El fuzzing de \cod{dnp3\_\allowbreak{}link.c} es acotado}: 12 millones de vueltas con semillas fijas, con el mismo resultado en el host, aarch64 y riscv64. En las dos últimas, bajo la emulación de usuario de QEMU, no sobre seL4.
+\item \emph{El estrés de reinicios de sotHyper vale sin conexiones entrando.} El límite que dice su README sigue: si llegan mientras el invitado arranca, puede quedar sin red hasta el próximo reinicio.
+\item \emph{Todo se probó en QEMU.} En ninguna placa.
+\end{itemize}
+
+\subsection{Lo que agrega v1.1, y sus límites}
+Z Server: verificación acotada de lo que \cod{z\_\allowbreak{}core} le cree a un cliente y a \cod{z\_\allowbreak{}wm}, y pruebas de lo demás.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.137\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.151\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.369\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.344\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Qué} & \textbf{Herramienta} & \textbf{Qué se comprobó} & \textbf{Con qué cotas} \\ \midrule \endhead
+\cod{zsurface.c} & CBMC & con la página del cliente devolviendo \textbf{un valor distinto en cada lectura}: si se acepta, el índice de buffer existe, \cod{offset + stride * height} entra en la región sin que ninguna cuenta dé la vuelta, y el daño queda adentro. Con la página quieta, se acepta si y solo si es válida & toda página y toda región. "Todo píxel cae adentro" se comprueba además tal cual hasta 64 de lado; para más, sale de lo anterior por aritmética \\
+\cod{zscene.c} & CBMC & de cualquier escena queda una vista con índices válidos, sin repetidos, rectángulos dentro de sus topes y un foco que existe & escenas de hasta \textbf{6} superficies; el sistema usa 32 \\
+\cod{scene.c} (a qué le pega un punto) & CBMC & nada, o la ventana visible más alta que lo contiene; la barra no es de nadie; el puntero es de un cliente solo sobre el contenido con foco & vistas de \textbf{4} ventanas \\
+\cod{decor.c} (la copia final) & CBMC & con un buffer que \cod{zsurface.c} aceptaría, una ventana donde \cod{zscene.c} la deja y un recorte cualquiera: toda lectura cae en la región del cliente y toda escritura en la pantalla & pantalla de hasta \textbf{4x3}, región de hasta 256 bytes \\
+\bottomrule
+\end{longtable}}
+
+16 defectos plantados, todos detectados; entre ellos, volver a leer un campo de la página después de validarlo.
+
+\begin{itemize}
+\item \emph{El anti-TOCTOU está verificado en \cod{zsurface.c}, no en quien lo usa.} Que \cod{core\_\allowbreak{}main.c} lea píxeles solo según la copia validada es lectura del código (un lugar: \cod{describe\_\allowbreak{}window}) y lo que hace el slot hostil en QEMU.
+\item \emph{Las cotas de la escena son chicas.} El código es el del sistema y las cuentas no dependen del tamaño, pero que valga con 32 ventanas y 1280x800 es un argumento, no un resultado.
+\item \emph{La política no está verificada.} \cod{wm.c} tiene pruebas. Y un \cod{z\_\allowbreak{}wm} comprometido puede llevar el foco a otra ventana, esconder ventanas o no contestar: no lee ni dibuja nada, se ve en el borde y en la barra, y \cod{Super+Esc} lo deshace. No se impide.
+\item \emph{El contador par/impar no es una barrera de memoria.} CBMC modela la escena ya copiada. Que la copia de una página que otro PD escribe salga entera lo sostiene el protocolo (se relee el contador) y, en un solo núcleo, que \cod{z\_\allowbreak{}wm} no corre mientras \cod{z\_\allowbreak{}core} copia.
+\item \emph{El reinicio de \cod{z\_\allowbreak{}wm} supone que \cod{z\_\allowbreak{}wm} vuelve a arrancar.} Si su imagen estuviera rota fallaría de nuevo, y \cod{z\_\allowbreak{}core} lo reiniciaría sin fin, una vez por falta o cada dos segundos; no hay tope ni aviso más que el del serie.
+\item \emph{La captura señuelo cubre la pantalla, no otros canales.} Un invitado puede saber que está confinado por muchas otras vías. Y la piden los slots que tienen región de captura (0 y 2): un programa de la nanoVM no tiene cómo.
+\item \emph{El portapapeles es de \cod{sotos-term}.} Los programas Wayland de la nanoVM no llegan a él.
+\item \emph{Los dominios 3 y 4 no tienen cliente.} Están en el contrato y en las pruebas de host.
+\item \emph{Los ganchos de prueba están en la imagen}: \cod{Super+F11} y \cod{Super+F12} hacen fallar y colgarse a \cod{z\_\allowbreak{}wm}. Solo el teclado los alcanza.
+\end{itemize}
+
+\subsection{Lo que agrega v1.2, y sus límites}
+Realismo para los slots señuelo. \textbf{Nada de esto está verificado formalmente ni con verificación acotada}: son pruebas, de host y en QEMU.
+
+Qué vectores de reconocimiento cubre, y solo en los slots señuelo:
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.208\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.373\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.419\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Vector} & \textbf{Qué se hace} & \textbf{Con qué se comprobó} \\ \midrule \endhead
+TTL inicial & el del perfil, en todo segmento de una conexión & en el cable, en QEMU \\
+Ventana, MSS y opciones del SYN-ACK & las del perfil, y solo las opciones que el par ofreció & en el cable, con tres SYN distintos; todas las combinaciones, en host \\
+Escala de ventanas & si se acuerda, se cumple en los dos sentidos & en el cable \\
+Tiempo de respuesta & una demora acotada que depende del contenido & en el cable, en el perfil \cod{plc} y con el gate contestando: cada respuesta sale a su hora con menos de un milisegundo de error; la función, en host \\
+Códigos de excepción & los del equipo que la tabla describe & en el cable, con el gate en deception \\
+Captura de pantalla & un cuadro creíble en vez de un error (v1.1) & host y slot hostil en QEMU \\
+\bottomrule
+\end{longtable}}
+
+Y lo que \textbf{no} cubre. Quien mire cualquiera de estas cosas distingue el señuelo:
+
+\begin{itemize}
+\item \emph{Hay una sola dirección IP para todos los slots.} Un puerto cerrado contesta con el TTL de la pila (255) y no con el del señuelo, igual que el RST de una conexión que la pila no conoce, y los puertos de producción de la misma dirección contestan con otra huella. Un equipo real no tiene dos pilas. La prueba lo comprueba como límite.
+\item \emph{Marcas de tiempo, identificador de IP, ECN, y las sondas raras} (segmentos sin banderas, con FIN solo, a puertos cerrados, UDP, ICMP): contesta la pila de abajo, tal cual. Un Linux contestaría marcas de tiempo; el perfil \cod{linux} no. Una herramienta que haga la batería completa de sondas no se lleva la respuesta de un Linux.
+\item \emph{La ventana del SYN-ACK es de fachada.} La pila sigue recibiendo en 11680 bytes: los segmentos siguientes anuncian esa ventana, no la del perfil.
+\item \emph{Los números de cada perfil son los típicos de esa clase de pila, no medidas.} Ninguno se comparó con un equipo real, y el \cod{plc} y la terminal de nivel del slot 4 son equipos de ejemplo. El perfil \cod{windows} no está asignado a ningún slot: tiene pruebas de host y ninguna en el cable.
+\item \emph{La demora no imita la carga de un equipo.} Depende solo del contenido de la respuesta: quien repite un pedido ve siempre el mismo tiempo, y un equipo real no es tan parejo. La del perfil \cod{linux} (de 0 a 3 ms) no se midió en el cable; en RISC-V, que no tiene slot 4, no hay ninguna medida. Es un mínimo: con el sistema ocupado tarda más. Y se suma a lo que tarde el slot: en QEMU el programa de un slot tarda de 70 a 130 ms en contestar, y ahí la demora del perfil no es lo que se nota.
+\item \emph{Las excepciones fieles son de Modbus.} DNP3 y RESP siguen con sus tablas de v0.8. Y siguen sin estado: quien escribe y relee ve el valor de la tabla.
+\item \emph{Nada de lo que corre adentro de un slot se disfraza.} Lo que un programa ve desde adentro de sotHyper (el hardware virtual, los relojes, lo que delata a una máquina virtual) o de dAVE y LucAs (las pocas funciones de una ABI congelada, las que faltan) lo delata, y no se toca: sería agrandar lo que hay que auditar.
+\item \emph{El perfil del gate sigue siendo uno para toda la frontera.} Poner en deception al señuelo pone también a los slots de producción a contestar señuelos a lo rechazado, como desde v0.2. Separarlo por slot cambia lo que hacen hoy los slots 3 y 4 en hardening, y no se hizo.
+\item \emph{\cod{net\_\allowbreak{}stack} no es de confianza, y esto no lo cambia.} Todo lo de arriba es apariencia: si \cod{net\_\allowbreak{}stack} estuviera comprometido la perdería, y nada más. Lo que entra al gate es lo mismo que antes.
+\end{itemize}
+
+
+% ==========================================================================================
+\section{Niveles de ejecución}
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.151\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.306\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.543\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Nivel} & \textbf{Qué es} & \textbf{Estado en v0.5} \\ \midrule \endhead
+1 & PD nativo de Microkit & todo el userland propio, en AArch64 y en RISC-V \\
+2 & ABI de un sistema existente en espacio de usuario & \textbf{LucAs} (Linux aarch64 y, desde v0.5, Linux riscv64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0 (un servidor Modbus en C), el slot 2 (una estación remota DNP3 en C++ sin biblioteca estándar) y sus dos gemelos de Shadow Twin. \textbf{daVE} (Windows): no migrado \\
+3 & nanoVM con VMM en espacio de usuario & \textbf{sotHyper} sobre libvmm: un Linux entero como slot 1 del escritorio, detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde \cod{sotsh}) y con las ventanas de un cliente Wayland del invitado en el compositor (\cod{wayland\_\allowbreak{}bridge} en el VMM, túnel por una segunda consola virtio). Un vCPU, 256 MiB, sin Shadow Twin. \textbf{Solo en AArch64}: en RISC-V no hay con qué (sección 9) \\
+\bottomrule
+\end{longtable}}
+
+
+% ==========================================================================================
+\section{Dónde está cada cosa}
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.426\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.574\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Directorio} & \textbf{Contenido} \\ \midrule \endhead
+\cod{system/\allowbreak{}} & los SDF (uno por placa, y el perfil sin escritorio), \cod{layout.h}, y por placa \cod{board/\allowbreak{}\textless{}placa\textgreater{}/\allowbreak{}}: sus direcciones (\cod{board\_\allowbreak{}layout.h}) y cómo se compila y se emula (\cod{board.mk}) \\
+\cod{core/\allowbreak{}ipc\_\allowbreak{}contracts/\allowbreak{}} & los contratos entre PDs: anillos, flujos, Wayland, control, eventos \\
+\cod{core/\allowbreak{}orch/\allowbreak{}} & orquestación: qué pares alcanza \cod{sotsh\_\allowbreak{}orch} y cómo les habla \\
+\cod{core/\allowbreak{}sotfs/\allowbreak{}} & lo persistente: el reparto del disco y la bitácora (\cod{sotfs.c}), el almacén de artefactos sobre sotDB (\cod{store.c}) y el PD (\cod{sotfs\_\allowbreak{}pd.c}) \\
+\cod{core/\allowbreak{}sotdb/\allowbreak{}} & sotDB: el motor (\cod{src/\allowbreak{}}, Rust sin \cod{unsafe}), su frontera con C (\cod{ffi/\allowbreak{}}) y su batería de host \\
+\cod{mercury/\allowbreak{}langsec/\allowbreak{}} & comic: compiladores, comic-vm, gramáticas, especificación y sus pruebas \\
+\cod{mercury/\allowbreak{}capsules/\allowbreak{}} & cápsulas MCP1 firmadas, Ed25519, SHA-256, SHA-512 \\
+\cod{mercury/\allowbreak{}gate/\allowbreak{}} & el PD de frontera y su tabla de slots; un descriptor por protocolo (\cod{proto.h}, \cod{proto\_\allowbreak{}modbus.c}, \cod{proto\_\allowbreak{}dnp3.c}); señuelos (\cod{decoy*.c}, \cod{dnp3\_\allowbreak{}decoy.c}) y armado de \cod{.mrepro} (\cod{mrepro.c}) \\
+\cod{mercury/\allowbreak{}dnp3/\allowbreak{}} & lo de DNP3 que comparten el gate y Shadow Twin: la etapa de enlace escrita a mano (\cod{dnp3\_\allowbreak{}link.c}) y la tabla de funciones (\cod{dnp3\_\allowbreak{}app.c}) \\
+\cod{mercury/\allowbreak{}shadow\_\allowbreak{}twin/\allowbreak{}} & oráculo, gemelos, watchdog y su reloj (\cod{tick.c}); cómo se lee a cada legado (\cod{audit\_\allowbreak{}*.c}) \\
+\cod{execution/\allowbreak{}lucas/\allowbreak{}} & cargador ELF, servidor de ABI, y los programas Linux que corren en los slots (\cod{guest/\allowbreak{}}, con el invitado DNP3 en \cod{guest/\allowbreak{}dnp3/\allowbreak{}}). Lo que depende de la arquitectura, en \cod{arch/\allowbreak{}\textless{}arquitectura\textgreater{}/\allowbreak{}} y \cod{guest/\allowbreak{}arch/\allowbreak{}\textless{}arquitectura\textgreater{}/\allowbreak{}} \\
+\cod{execution/\allowbreak{}sothyper/\allowbreak{}} & VMM sobre libvmm, Split-TCP, el túnel Wayland y el proxy del invitado \\
+\cod{drivers/\allowbreak{}} & driver virtio-input (teclado y puntero), \cod{net\_\allowbreak{}stack} y, para las placas que lo necesitan, dónde busca sus registros el driver de GPU de sDDF (\cod{virtio\_\allowbreak{}gpu\_\allowbreak{}regs/\allowbreak{}}). El driver de bloques es el de sDDF, sin copia acá \\
+\cod{userland/\allowbreak{}} & compositor, biblioteca de UI, terminal, shell, lanzador, monitor, \cod{wayland\_\allowbreak{}bridge} \\
+\cod{tests/\allowbreak{}}, \cod{demos/\allowbreak{}} & pruebas y demo reproducible \\
+\bottomrule
+\end{longtable}}
+
+
+% ==========================================================================================
+\section{Dos arquitecturas}
+Desde v0.5 el árbol se construye para \cod{qemu\_\allowbreak{}virt\_\allowbreak{}aarch64} y para \cod{qemu\_\allowbreak{}virt\_\allowbreak{}riscv64} (\cod{make} y \cod{make ARCH=riscv64}; los binarios de la segunda van a \cod{build/\allowbreak{}riscv64/\allowbreak{}}). Es la respuesta a P-08 y al principio 3 de \ruta{ROADMAP.md}: salir de una máquina sin que el sistema se entere.
+
+\textbf{La regla.} Ningún archivo fuera de \cod{system/\allowbreak{}} y \cod{drivers/\allowbreak{}} supone una arquitectura ni una máquina, con dos excepciones que no se pueden evitar y que están aisladas detrás de una interfaz chica:
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.376\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.307\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.317\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{Qué depende de la arquitectura} & \textbf{Dónde está} & \textbf{Interfaz común} \\ \midrule \endhead
+Compilador, opciones, target de Rust, driver del reloj, línea de QEMU, transporte virtio de cada dispositivo, si hay sotHyper & \cod{system/\allowbreak{}board/\allowbreak{}\textless{}placa\textgreater{}/\allowbreak{}board.mk} & variables que leen el \cod{Makefile} y \cod{tests/\allowbreak{}board.py}; ninguno de los dos nombra una arquitectura \\
+Direcciones de los dispositivos y de DMA, forma del reloj & \cod{system/\allowbreak{}board/\allowbreak{}\textless{}placa\textgreater{}/\allowbreak{}board\_\allowbreak{}layout.h} & los mismos nombres \cod{L\_\allowbreak{}*}; \cod{system/\allowbreak{}include/\allowbreak{}layout.h} lo incluye \\
+La política, con las direcciones e IRQ de la máquina & \cod{system/\allowbreak{}clementina.system} (AArch64), \cod{system/\allowbreak{}clementina\_\allowbreak{}riscv64.system} & el mismo grafo: \cod{check\_\allowbreak{}sdf.py}, R1 \\
+En qué registros viaja una llamada al sistema de Linux y con qué instrucción se hace & \cod{execution/\allowbreak{}lucas/\allowbreak{}arch/\allowbreak{}\textless{}arquitectura\textgreater{}/\allowbreak{}guest\_\allowbreak{}cpu.h} & seis funciones sobre \cod{seL4\_\allowbreak{}UserContext}; \cod{lucas.c} no nombra un registro \\
+Qué ELF acepta el cargador & \cod{execution/\allowbreak{}lucas/\allowbreak{}arch/\allowbreak{}\textless{}arquitectura\textgreater{}/\allowbreak{}guest\_\allowbreak{}elf.h} & una constante \\
+Cómo arranca y cómo llama al sistema un programa invitado & \cod{execution/\allowbreak{}lucas/\allowbreak{}guest/\allowbreak{}arch/\allowbreak{}\textless{}arquitectura\textgreater{}/\allowbreak{}} (\cod{crt0.S}, \cod{linux\_\allowbreak{}syscall\_\allowbreak{}arch.h}) & \cod{\_\allowbreak{}start} y \cod{linux\_\allowbreak{}syscall()}; la libc mínima y los dos legados no cambian \\
+Dónde busca sus registros el driver de GPU de sDDF, en una máquina con un transporte por página & \cod{drivers/\allowbreak{}virtio\_\allowbreak{}gpu\_\allowbreak{}regs/\allowbreak{}regs\_\allowbreak{}base.c} & una variable; el driver no se modifica \\
+\bottomrule
+\end{longtable}}
+
+\cod{mercury/\allowbreak{}} (el gate, los contratos, las cápsulas, Shadow Twin), \cod{core/\allowbreak{}orch/\allowbreak{}}, \cod{userland/\allowbreak{}} y los contratos de \cod{core/\allowbreak{}ipc\_\allowbreak{}contracts/\allowbreak{}} no cambiaron en v0.5: son los mismos fuentes en las dos arquitecturas. Los números de las llamadas al sistema tampoco: AArch64 y RISC-V usan la misma tabla genérica de Linux, así que la tabla de 17 de \cod{lucas.c} vale tal cual para las dos.
+
+\textbf{Qué cambia de una placa a la otra.}
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.283\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.374\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.343\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{} & \textbf{\cod{qemu\_\allowbreak{}virt\_\allowbreak{}aarch64}} & \textbf{\cod{qemu\_\allowbreak{}virt\_\allowbreak{}riscv64}} \\ \midrule \endhead
+Transportes virtio-mmio & 32, de 0x200 bytes, desde \cod{0x0a000000}; se usa uno por página & 8, de una página cada uno, desde \cod{0x10001000} \\
+Interrupciones & GICv2, SPI 16+n, por flanco & PLIC, fuente n+1, por nivel \\
+Reloj de \cod{net\_\allowbreak{}stack} & temporizador genérico de ARM (sin registros) & RTC goldfish (una página de registros) \\
+RAM que administra el kernel & 1,5 GiB desde \cod{0x60000000} & 2 GiB menos 2 MiB desde \cod{0x80200000} \\
+Regiones de DMA & desde \cod{0x50000000}: RAM de QEMU por debajo de la del kernel & desde \cod{0x100000000}: RAM de QEMU por encima (se le piden 3 GiB) \\
+Arranque & dispositivo \cod{loader} de QEMU, kernel en EL2 & OpenSBI de QEMU y \cod{-kernel}, kernel en modo S \\
+Slots & 0 (LucAs), 1 (sotHyper), 2 (LucAs) & 0 y 2; el 1 está ausente \\
+PDs & 27 y una máquina virtual & 26 \\
+\bottomrule
+\end{longtable}}
+
+\textbf{La llamada al sistema del invitado, y P-01.} En las dos arquitecturas el mecanismo es el mismo: el invitado ejecuta su instrucción de llamada (\cod{svc} o \cod{ecall}), seL4 no reconoce el número, genera la falta \cod{UnknownSyscall}, Microkit se la entrega al PD padre y LucAs lee y escribe los registros del hilo. Lo que cambia es el problema abierto P-01. En AArch64 Linux pone el número en x8 y seL4 lo busca en x7, un registro cualquiera para el invitado, que por casualidad puede contener un número de seL4. En RISC-V los dos usan a7; los números de seL4 son todos negativos (\cod{sel4/\allowbreak{}syscall.h} del SDK) y los de Linux no lo son, así que una llamada de Linux nunca se confunde con una de seL4. La colisión accidental desaparece. Queda la deliberada, en las dos: un invitado puede hacer una llamada de seL4 a propósito, con las capacidades mínimas que tiene. Esto sale de leer las cabeceras del SDK y de ver llegar las faltas en QEMU; no se leyó el código del kernel para RISC-V.
+
+\textbf{sotHyper no existe en RISC-V.} No es una decisión de diseño sino un límite de lo que hay: libvmm 0.2.0 (fijado en \cod{third\_\allowbreak{}party/\allowbreak{}pins.lock}) trae soporte para AArch64 y x86-64 y nada para RISC-V, y la configuración del kernel que el SDK de Microkit 2.3.0 trae para \cod{qemu\_\allowbreak{}virt\_\allowbreak{}riscv64} no habilita el modo hipervisor. No se escribió un VMM propio ni se parcheó nada. El sistema se arma sin el slot 1: \cod{mercury\_\allowbreak{}gate}, \cod{sotsh\_\allowbreak{}orch} y el compositor son los mismos binarios, ven que el SDF no les mapea los anillos de ese slot y lo dan por ausente, como ya hacían con los slots 0 y 2 en el perfil sin escritorio. Un pedido a \cod{:5020} se corta. \cod{check\_\allowbreak{}sdf.py} comprueba la ausencia (R2, I14). \cod{TODO(clementina)}: sotHyper en RISC-V, cuando libvmm y el SDK lo soporten.
+
+\textbf{Mediciones.} Las dos imágenes, el 2026-12-31, en QEMU 11.1.4 con emulación TCG sobre x86-64, con la máquina libre. Sirven para comparar órdenes de magnitud entre las dos emulaciones y para ver qué cambia de tamaño; no dicen nada de un procesador real.
+
+{\footnotesize\setlength{\tabcolsep}{4pt}\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}>{\RaggedRight\arraybackslash}p{\dimexpr 0.385\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.307\linewidth-2\tabcolsep\relax}>{\RaggedRight\arraybackslash}p{\dimexpr 0.307\linewidth-2\tabcolsep\relax}@{}}
+\toprule
+\textbf{} & \textbf{\cod{qemu\_\allowbreak{}virt\_\allowbreak{}aarch64}} & \textbf{\cod{qemu\_\allowbreak{}virt\_\allowbreak{}riscv64}} \\ \midrule \endhead
+Imagen del sistema (\cod{loader.img}) & 69,2 MB, de los cuales 57 MB son el VMM de sotHyper con el kernel y el initrd de su invitado & 3,3 MB (no hay VMM) \\
+Código y datos de los 23 PDs que están en las dos (\cod{.text} + \cod{.data}) & 1.989 KB & 1.614 KB (19\% menos: instrucciones comprimidas) \\
+\cod{mercury\_\allowbreak{}gate} (\cod{.text} + \cod{.data}) & 60,0 KB & 49,1 KB \\
+\cod{mercury\_\allowbreak{}shadow}, con comic-vm en Rust & 57,0 KB & 47,6 KB \\
+\cod{modbus\_\allowbreak{}server} invitado, con libmodbus & 25,9 KB & 19,4 KB \\
+\cod{dnp3\_\allowbreak{}outstation} invitado, con opendnp3 & 235,1 KB & 186,1 KB \\
+De lanzar QEMU a que el gate y Shadow Twin dicen "listo" (mediana de 5) & 0,95 s & 0,35 s (incluye OpenSBI; la imagen es veinte veces más chica) \\
+Una lectura Modbus por una conexión ya abierta, ida y vuelta desde el host (200 seguidas) & mediana 97 ms, p95 128 ms & mediana 94 ms, p95 113 ms \\
+\bottomrule
+\end{longtable}}
+
+La latencia de un pedido es casi la misma en las dos, y es alta. La explicación más probable, que no se verificó, es que no la domina el procesador emulado sino la planificación: un pedido cruza unos siete PDs con presupuestos de 2 a 8 ms cada 10 o 20 (el SDF), y cada uno espera su turno. Si es así, es un dato sobre los períodos elegidos en el SDF y no sobre la arquitectura. No se intentó bajarla.
+
+\end{document}
