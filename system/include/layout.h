@@ -53,6 +53,16 @@
 #define L_SLOT4_PORT        5030
 #define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT, L_SLOT2_PORT, L_SLOT3_PORT, L_SLOT4_PORT }
 
+/* Qué slots son SEÑUELOS, y a qué se parecen por la red (v1.2; drivers/net_stack/persona.h).
+ * Un slot de producción (L_PERSONA_NONE) no hace nada para parecer otra cosa: su pila de red sale
+ * como es. Los slots 0, 1 y 2 son de producción. El 3 (el caché) se muestra como un servidor Linux
+ * y el 4 (el tanque), como un PLC. */
+#define L_PERSONA_NONE      0
+#define L_PERSONA_LINUX     1
+#define L_PERSONA_WINDOWS   2
+#define L_PERSONA_PLC       3
+#define L_SLOT_PERSONAS     { L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_LINUX, L_PERSONA_PLC }
+
 /* Cupo de conexiones: cada slot tiene L_SLOT_CONNS lugares PROPIOS, en net_stack y en
  * el gate. Quien llena los de un puerto no ocupa ninguno del otro. Entre net_stack y
  * el gate una conexión se nombra con un id global, slot * L_SLOT_CONNS + lugar, de modo

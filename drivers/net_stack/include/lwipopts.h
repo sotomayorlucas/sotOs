@@ -32,6 +32,19 @@
 #define TCP_WND                         (8 * TCP_MSS)
 #define TCP_SND_BUF                     (8 * TCP_MSS)
 #define TCP_QUEUE_OOSEQ                 1
+/* La huella de red de los slots señuelo (net_stack.c, persona.h). lwIP llama a estas tres funciones
+ * de net_stack en cada segmento; para un puerto de producción no hacen nada. */
+#define LWIP_TCP_PCB_NUM_EXT_ARGS       1   /* el perfil de una conexión señuelo */
+struct tcp_pcb;
+struct tcp_hdr;
+struct pbuf;
+unsigned char net_persona_optlen(const struct tcp_pcb *pcb, unsigned char internal_len);
+unsigned int *net_persona_shape(struct pbuf *p, struct tcp_hdr *hdr, const struct tcp_pcb *pcb, unsigned int *opts);
+signed char net_persona_in(struct tcp_pcb *pcb, struct tcp_hdr *hdr, unsigned short optlen, unsigned short opt1len, unsigned char *opt2,
+                           struct pbuf *p);
+#define LWIP_HOOK_TCP_OUT_TCPOPT_LENGTH(pcb, len)        net_persona_optlen(pcb, len)
+#define LWIP_HOOK_TCP_OUT_ADD_TCPOPTS(p, hdr, pcb, opts) net_persona_shape(p, hdr, pcb, opts)
+#define LWIP_HOOK_TCP_INPACKET_PCB(pcb, hdr, optlen, opt1len, opt2, p) net_persona_in(pcb, hdr, optlen, opt1len, opt2, p)
 /* Cupos por puerto (net_stack.c). Con la cola de espera activada, lwIP no crea
  * para un puerto más conexiones a medio abrir que su cola; sumadas a las de su
  * tabla, un puerto retiene a lo sumo 2 * L_SLOT_CONNS bloques de conexión que la

@@ -231,7 +231,7 @@ $(O)/lwip/lib_sddf_lwip.o: $(SDDF)/network/lib_sddf_lwip/lib_sddf_lwip.c drivers
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(TPCFLAGS) $(LWIP_INC) -c -o $@ $<
 $(O)/drivers/net_stack/net_stack.o: CFLAGS += $(LWIP_INC) -Wno-sign-compare
-$(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(LWIP_OBJ) $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+$(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(O)/drivers/net_stack/persona.o $(LWIP_OBJ) $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 	$(call CFG,net_stack,net_client_config)
 	$(call CFG,net_stack,timer_client_config)
@@ -723,6 +723,19 @@ $(B)/guest/dnp3_fuzz.elf: tests/fuzz/dnp3_fuzz.c mercury/dnp3/dnp3_link.c mercur
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_fuzz.o tests/fuzz/dnp3_fuzz.c
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_link.o mercury/dnp3/dnp3_link.c
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(B)/guest/fuzz/dnp3_fuzz.o $(B)/guest/fuzz/dnp3_link.o $(B)/guest/linux_libc.o $(B)/guest/crt0.o -o $@
+# Slots señuelo (v1.2): la huella de red y la demora (net_stack), y la fidelidad de los señuelos (gate).
+# Las tres variables son para tests/persona_mutants.py, que la arma con una copia de las fuentes con un
+# defecto plantado.
+PERSONA_C ?= drivers/net_stack/persona.c
+PERSONA_DECOY_C ?= mercury/gate/decoy.c
+PERSONA_TEST ?= $(B)/host/persona_test
+$(PERSONA_TEST): tests/host/persona_test.c $(PERSONA_C) drivers/net_stack/persona.h $(PERSONA_DECOY_C) \
+                 mercury/gate/decoy_tables.c $(wildcard mercury/gate/*.h) system/include/layout.h $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Isystem/include -I$(BOARD_SRC) -Idrivers/net_stack -Imercury/gate -Imercury/dnp3 -Imercury/resp \
+	    -I$(B)/gen -o $@ tests/host/persona_test.c $(PERSONA_C) $(PERSONA_DECOY_C) mercury/gate/decoy_tables.c \
+	    mercury/gate/dnp3_decoy.c mercury/gate/resp_decoy.c mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c
+
 # Z Server (v1.1): la lógica pura de z-core y de z-wm, juntas por las estructuras que cruzan entre ellos.
 ZSERVER_PURE := $(patsubst %,userland/zserver/%.c,scene decor wm zscene zsurface zclip zcapture)
 $(B)/host/zserver_test: tests/host/zserver_test.c $(ZSERVER_PURE) $(wildcard userland/zserver/*.h core/ipc_contracts/include/sot/z*.h)
@@ -801,7 +814,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/persona_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).

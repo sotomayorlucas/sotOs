@@ -163,6 +163,7 @@ TCP que se le enruta ([layout.h](../system/include/layout.h)) y, desde v0.4,
 | Cupo de conexiones | 4, propias | 4, propias | 4, propias | 4, propias |
 | Sesión (v0.8) | cada mensaje solo | cada mensaje solo | seleccionar antes de operar | de a un pedido, y respuesta de su clase |
 | En deception aparenta | un controlador de bombeo | un medidor de energía | la celda de un alimentador de una subestación | el caché de sesiones de una aplicación web |
+| Clase (v1.2, sección 3.16) | producción | producción | producción | señuelo: por la red se muestra como un servidor Linux |
 
 La conexión se enruta una sola vez, al abrirse, por el puerto local que informa
 `net_stack`. Ese dato viene del lado no confiable, y no importa: lo peor que
@@ -222,7 +223,7 @@ descriptor del slot de la conexión, que para este pedido es el de Modbus/TCP
   frenó fue la atenuación); *deception* contesta él, con un señuelo, y sigue
   escuchando.
 - Aceptado o no, el mensaje se copia al tap de Shadow Twin, si el slot tiene
-  gemelo. Lo tienen el 0 y el 2.
+  gemelo. Lo tienen el 0, el 2 y, desde v0.8, el 3.
 - Cada decisión es un evento de la bitácora de la frontera, que desde v0.3 se
   copia además a `sotfs` (sección 3.8).
 
@@ -631,6 +632,47 @@ más. Y el **portapapeles**: entre dominios distintos no pasa nada si el operado
 no lo autoriza con una tecla que atiende `z_core`; a quien se le bloquea se le
 contesta lo mismo que si estuviera vacío.
 
+**3.16 Dos clases de slot: producción sin maquillaje, señuelos creíbles** (v1.2,
+[persona.h](../drivers/net_stack/persona.h)). Es una regla de diseño antes que
+una función:
+
+- **Un slot de producción no hace nada para no ser reconocido.** Su seguridad
+  son las capacidades de seL4, la gramática estricta de su contrato en Mercury y
+  la atenuación `ro`/`rw`. Que quien ataca se dé cuenta de que está confinado, o
+  de qué pila de red tiene adelante, no es una debilidad. No se gasta una línea
+  en evitarlo.
+- **Solo los slots marcados como señuelo pagan por parecer otra cosa**, y lo
+  pagan fuera de la frontera. La TCB de producción no crece por esto.
+
+Qué slot es qué está escrito en un solo lugar, `L_SLOT_PERSONAS`
+([layout.h](../system/include/layout.h)), y no cambia en ejecución. En la imagen
+de referencia los slots 0, 1 y 2 son de producción; el 3 se muestra como un
+servidor Linux y el 4, como un PLC. Lo que hace un señuelo y no hace nadie más:
+
+| Qué | Dónde | Cómo |
+|---|---|---|
+| Huella TCP/IP: TTL inicial, ventana del SYN-ACK, MSS, y qué opciones contesta y en qué orden | `net_stack` | una tabla por perfil; `linux`: 64, 64240, `mss,nop,nop,sackOK,nop,wscale 7`; `windows`: 128, 65535, `mss,nop,wscale 8,nop,nop,sackOK`; `plc`: 30, 8192, solo `mss`. Contesta solo las opciones que el par ofreció |
+| Demora de cada respuesta | `net_stack` | entre un mínimo y un máximo del perfil (`plc`: de 8 a 40 ms), según el contenido de la respuesta: lo mismo tarda siempre lo mismo |
+| Excepciones del equipo que aparenta | `mercury_gate`, como datos | la tabla de señuelos del slot dice qué funciones implementa ese equipo y si su mapa de registros es fijo: lo que no implementa se contesta con la excepción 01 y lo que no tiene, con la 02 |
+| Captura de pantalla | `z_core` | la de v1.1 (sección 3.15): quien no es el operador recibe un cuadro creíble sin las ventanas de nadie más, nunca un error |
+
+La huella y la demora están en `net_stack` y no en el gate **a propósito**.
+`net_stack` ya está del lado no confiable y ya tiene temporizador; el gate no
+tiene reloj (`check_sdf.py`, I18), y dárselo sería agrandar la frontera de todos
+los slots por algo que usan dos. Una respuesta retenida no frena nada:
+`net_stack` la guarda, pide un temporizador y sigue atendiendo a los demás.
+
+Para un slot de producción el costo es una lectura y una comparación por
+segmento, en los tres ganchos que lwIP ofrece para esto. Su segmento sale byte
+a byte como antes: lo compara [net_persona_qemu.py](../tests/net_persona_qemu.py),
+que hace de escáner en el otro extremo del cable.
+
+Esto no reemplaza al perfil del gate (hardening o deception), que sigue siendo
+uno para toda la frontera y lo cambia el operador: aquel dice qué se hace con lo
+rechazado; esto, qué slots pagan por parecer un equipo. Un señuelo completo es
+un slot con perfil de red, cerrado con `mercury attenuate slotN none`, con el
+gate en deception: ahí contesta todo el gate, desde la tabla.
+
 ## 4. El escritorio
 
 **Identidad por canal** ([userland/zserver/core_main.c](../userland/zserver/core_main.c)).
@@ -973,8 +1015,9 @@ Detalle y límites en [execution/sothyper/README.md](../execution/sothyper/READM
   detenido, el gate descarta y cuenta. Ninguna de las dos zonas recupera
   espacio: cuando una se llena, deja de guardar lo suyo.
 - Un deception que resista a un atacante paciente. Las tablas de señuelos no
-  tienen estado: quien escribe y relee, o compara tiempos de respuesta, puede
-  distinguir el señuelo del dispositivo.
+  tienen estado: quien escribe y relee puede distinguir el señuelo del
+  dispositivo. Desde v1.2 los slots señuelo imitan lo básico de la red y demoran
+  sus respuestas (sección 3.16); lo que eso no cubre está en la sección 6.
 - Canales encubiertos entre slots. No comparten memoria ni canales, pero sí el
   procesador, el gate y el compositor: G5 habla de alcance, no de interferencia
   de tiempo.
@@ -1003,7 +1046,7 @@ Primero el resumen, y después el detalle de cada renglón.
 |---|---|---|---|
 | Kernel seL4 | existe para otras configuraciones; **no para las dos que usamos** (abajo) | | |
 | Microkit, sDDF, libvmm, lwIP | no | no | las nuestras, de punta a punta |
-| Topología (SDF) | no | no | `check_sdf.py`: 20 invariantes sobre el mismo archivo que usa Microkit, con 78 defectos plantados en aarch64 y 57 en RISC-V |
+| Topología (SDF) | no | no | `check_sdf.py`: 22 invariantes sobre el mismo archivo que usa Microkit, con 96 defectos plantados en aarch64 y 74 en RISC-V |
 | Etapa de enlace de DNP3 | no | **CBMC**: toda trama que el formato admite, en sus 251 largos y con cualquier contenido | corpus de 474 tramas contra un modelo; fuzzing igual en tres arquitecturas |
 | Lector de RESP | no | **CBMC**: todo mensaje de hasta 20 bytes | 6.167 mensajes contra un modelo |
 | Máquinas de sesión (DNP3 y RESP) | no | **CBMC**: toda secuencia de 6 mensajes | `session_test`, `gate_test`, QEMU |
@@ -1018,6 +1061,7 @@ Primero el resumen, y después el detalle de cada renglón.
 | Z Server: la política (`wm.c`), el reinicio de `z_wm`, captura y portapapeles | no | no | host y QEMU, con `z_wm` muerto y colgado |
 | El resto de `z_core` y el puente Wayland | no | no | host y QEMU, con programas de verdad |
 | LucAs, dAVE, el VMM de sotHyper | no | no | host y QEMU |
+| Slots señuelo: huella de red, demora y excepciones (v1.2) | no | no | host, y en QEMU desde el otro extremo del cable |
 | Criptografía (Ed25519, SHA-256, SHA-512) | no | no | vectores publicados, y un verificador aparte en Python |
 | Evidencia firmada e imágenes de programa | no | no | host y QEMU |
 
@@ -1538,6 +1582,61 @@ la página después de validarlo.
   de host.
 - *Los ganchos de prueba están en la imagen*: `Super+F11` y `Super+F12` hacen
   fallar y colgarse a `z_wm`. Solo el teclado los alcanza.
+
+**Lo que agrega v1.2, y sus límites.** Realismo para los slots señuelo. **Nada
+de esto está verificado formalmente ni con verificación acotada**: son pruebas,
+de host y en QEMU.
+
+Qué vectores de reconocimiento cubre, y solo en los slots señuelo:
+
+| Vector | Qué se hace | Con qué se comprobó |
+|---|---|---|
+| TTL inicial | el del perfil, en todo segmento de una conexión | en el cable, en QEMU |
+| Ventana, MSS y opciones del SYN-ACK | las del perfil, y solo las opciones que el par ofreció | en el cable, con tres SYN distintos; todas las combinaciones, en host |
+| Escala de ventanas | si se acuerda, se cumple en los dos sentidos | en el cable |
+| Tiempo de respuesta | una demora acotada que depende del contenido | en el cable, en el perfil `plc` y con el gate contestando: cada respuesta sale a su hora con menos de un milisegundo de error; la función, en host |
+| Códigos de excepción | los del equipo que la tabla describe | en el cable, con el gate en deception |
+| Captura de pantalla | un cuadro creíble en vez de un error (v1.1) | host y slot hostil en QEMU |
+
+Y lo que **no** cubre. Quien mire cualquiera de estas cosas distingue el señuelo:
+
+- *Hay una sola dirección IP para todos los slots.* Un puerto cerrado contesta
+  con el TTL de la pila (255) y no con el del señuelo, igual que el RST de una
+  conexión que la pila no conoce, y los puertos de producción de la misma
+  dirección contestan con otra huella. Un equipo real no tiene dos pilas. La
+  prueba lo comprueba como límite.
+- *Marcas de tiempo, identificador de IP, ECN, y las sondas raras* (segmentos
+  sin banderas, con FIN solo, a puertos cerrados, UDP, ICMP): contesta la pila
+  de abajo, tal cual. Un Linux contestaría marcas de tiempo; el perfil `linux`
+  no. Una herramienta que haga la batería completa de sondas no se lleva la
+  respuesta de un Linux.
+- *La ventana del SYN-ACK es de fachada.* La pila sigue recibiendo en 11680
+  bytes: los segmentos siguientes anuncian esa ventana, no la del perfil.
+- *Los números de cada perfil son los típicos de esa clase de pila, no medidas.*
+  Ninguno se comparó con un equipo real, y el `plc` y la terminal de nivel del
+  slot 4 son equipos de ejemplo. El perfil `windows` no está asignado a ningún
+  slot: tiene pruebas de host y ninguna en el cable.
+- *La demora no imita la carga de un equipo.* Depende solo del contenido de la
+  respuesta: quien repite un pedido ve siempre el mismo tiempo, y un equipo real
+  no es tan parejo. La del perfil `linux` (de 0 a 3 ms) no se midió en el cable;
+  en RISC-V, que no tiene slot 4, no hay ninguna medida. Es un mínimo: con el
+  sistema ocupado tarda más. Y se suma a lo que tarde el slot: en QEMU el
+  programa de un slot tarda de 70 a 130 ms en contestar, y ahí la demora del
+  perfil no es lo que se nota.
+- *Las excepciones fieles son de Modbus.* DNP3 y RESP siguen con sus tablas de
+  v0.8. Y siguen sin estado: quien escribe y relee ve el valor de la tabla.
+- *Nada de lo que corre adentro de un slot se disfraza.* Lo que un programa ve
+  desde adentro de sotHyper (el hardware virtual, los relojes, lo que delata a
+  una máquina virtual) o de dAVE y LucAs (las pocas funciones de una ABI
+  congelada, las que faltan) lo delata, y no se toca: sería agrandar lo que hay
+  que auditar.
+- *El perfil del gate sigue siendo uno para toda la frontera.* Poner en
+  deception al señuelo pone también a los slots de producción a contestar
+  señuelos a lo rechazado, como desde v0.2. Separarlo por slot cambia lo que
+  hacen hoy los slots 3 y 4 en hardening, y no se hizo.
+- *`net_stack` no es de confianza, y esto no lo cambia.* Todo lo de arriba es
+  apariencia: si `net_stack` estuviera comprometido la perdería, y nada más. Lo
+  que entra al gate es lo mismo que antes.
 
 ## 7. Niveles de ejecución
 

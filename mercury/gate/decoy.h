@@ -16,6 +16,11 @@
  *    una excepción Modbus cuyo código elige la tabla según dónde y por qué
  *    rechazó el contrato.
  *
+ * Desde v1.2 una tabla puede decir además cómo es el equipo que aparenta: qué
+ * funciones implementa y si su mapa de direcciones es fijo. Con eso un pedido
+ * bien formado puede recibir la excepción que daría ese equipo, y no un eco. Las
+ * tablas de los slots de producción no lo usan.
+ *
  * Qué garantiza: toda respuesta de decoy_answer es un mensaje Modbus/TCP
  * completo que repite el transaction id, la unidad y la función del pedido,
  * con las longitudes que corresponden a lo pedido. El gate, además, la pasa
@@ -57,6 +62,10 @@ typedef struct decoy_table {
     const decoy_reject_t *rejects;
     unsigned nrejects;
     uint8_t default_exception;          /* si ninguna fila de `rejects` coincide */
+    /* Fidelidad al equipo que se aparenta (v1.2). En cero, que es como están las tablas de los
+     * slots de producción, no cambian nada: toda función se contesta y todo registro existe. */
+    uint32_t functions;                 /* las que ese equipo implementa, un bit por código; 0 = todas */
+    uint8_t strict_map;                 /* leer fuera de todo tramo es la excepción 02, no `fill` */
 } decoy_table_t;
 
 /* Los campos de un pedido bien formado, tomados de la cinta del reconocedor. */
@@ -73,6 +82,10 @@ typedef struct decoy_request {
 /* Arma en `out` la respuesta señuelo a `q`. Devuelve su longitud, o 0 si la
  * función o la cantidad no son de las que este módulo sabe contestar. */
 size_t decoy_answer(const decoy_table_t *t, const decoy_request_t *q, uint8_t *out, size_t cap);
+
+/* Si el equipo que la tabla aparenta contestaría ese pedido bien formado con una excepción,
+ * cuál: 01 si no implementa la función, 02 si no tiene esas direcciones. 0 si lo atendería. */
+uint8_t decoy_device_exception(const decoy_table_t *t, const decoy_request_t *q);
 
 /* El código de excepción para un pedido rechazado por el contrato. */
 uint8_t decoy_exception_for(const decoy_table_t *t, uint16_t status, uint32_t err_at);
