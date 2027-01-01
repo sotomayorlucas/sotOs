@@ -58,6 +58,9 @@ INTRUDER = re.compile(r'(?:mercury_\w+|sot_?\w*|z_\w+|net_\w+|virtio_\w+|lucas\w
                       r'|dnp3_\w+|kv_server|gauge|httpd): |\w+\|(?:INFO|ERROR)|MON\||\x1b\[')
 
 
+KERNEL_NOTICE = re.compile(r'\x1b\[0m\x1b\[1m<<.*?>>\x1b\[0m\n')
+
+
 def mended(text):
     """Los renglones del paquete, enteros. El serie lo comparten todos los procesos del sistema y el
     kernel: un renglón largo puede venir cortado por el de otro, una vez o varias. Lo del otro va
@@ -65,7 +68,11 @@ def mended(text):
     empieza como el de nadie, y ahí lo pueden volver a cortar. Esto junta los pedazos en su orden,
     hasta la llave que cierra. No inventa texto: si no puede, el renglón queda incompleto y el
     paquete no vale."""
-    rows = text.replace('\r', '').split('\n')
+    # Un aviso del kernel de depuración va entero entre dos marcas fijas, con su fin de renglón, y puede
+    # caer en cualquier lado, también en medio de la palabra con que empieza un renglón nuestro. Se saca
+    # antes de mirar nada: así lo que cortó vuelve a quedar pegado.
+    text = KERNEL_NOTICE.sub('', text.replace('\r', ''))
+    rows = text.split('\n')
     out = []
     for i, row in enumerate(rows):
         at = row.find('sotfs: traza')
