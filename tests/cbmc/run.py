@@ -56,8 +56,9 @@ CHECKS = ['--no-standard-checks', '--bounds-check', '--pointer-check', '--pointe
 
 
 class Case:
-    def __init__(self, family, name, defines, unwind, options=()):
+    def __init__(self, family, name, defines, unwind, options=(), limit=None):
         self.family, self.name, self.defines, self.unwind, self.options = family, name, defines, unwind, list(options)
+        self.limit = limit or TIME_LIMIT        # segundos: casi todos usan el de todos; los de Z Server con 12 ventanas, más
 
 
 # Por familia: los fuentes que se verifican, dónde buscan sus cabeceras y opciones propias.
@@ -267,8 +268,8 @@ ZS_STABLE = Case('zsurface', 'stable', ['HARNESS_STABLE'], 6)
 ZSC_BLIT = Case('zscene', 'blit', ['HARNESS_BLIT'], 6)
 
 
-def zscene(what, n):
-    return Case('zscene', '%s n=%d' % (what.lower(), n), ['HARNESS_' + what, 'SCENE_MAX_WIN=%d' % n, 'Z_SCENE_MAX=%du' % n], n + 2)
+def zscene(what, n, limit=None):
+    return Case('zscene', '%s n=%d' % (what.lower(), n), ['HARNESS_' + what, 'SCENE_MAX_WIN=%d' % n, 'Z_SCENE_MAX=%du' % n], n + 2, limit=limit)
 
 
 CAPSULE_OPEN = Case('capsule', 'open', ['HARNESS_OPEN'], 34)
@@ -288,7 +289,7 @@ def all_cases():
     cases += [session('SELECT', 20), session('TURN', 12), session('HTTP', 12), session('ENGINE', 10)]
     cases += http_cases()
     cases += [trace_hostile(which, turn) for which in range(4) for turn in range(4)] + [trace_order(which, turn) for which in range(4) for turn in range(4)] + [TRACE_RECENT]
-    cases += [ZS_SNAPSHOT, ZS_PIXEL, ZS_FIND, ZS_STABLE, zscene('APPLY', 4), zscene('APPLY', 6), zscene('HIT', 4), ZSC_BLIT]
+    cases += [ZS_SNAPSHOT, ZS_PIXEL, ZS_FIND, ZS_STABLE, zscene('APPLY', 12, 2400), zscene('HIT', 8, 2400), zscene('HIT', 6, 2400), zscene('APPLY', 6), zscene('APPLY', 4), zscene('HIT', 4), ZSC_BLIT]
     cases += [CAPSULE_OPEN] + [capsule_seal(n) for n in range(CAPSULE_PAYLOAD_MAX + 8, -1, -1)]
     return cases
 
@@ -458,7 +459,7 @@ def verdict(case, tag, overlay=None):
             pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
             if pid:
                 break
-            if time.time() - start > TIME_LIMIT:
+            if time.time() - start > case.limit:
                 proc.kill()
                 timed_out = True
                 _, status, usage = os.wait4(proc.pid, 0)
@@ -474,7 +475,7 @@ def verdict(case, tag, overlay=None):
         result = 'falla'
     else:
         result = 'no concluye'
-        failed = [('', 'vencio a los %d s' % TIME_LIMIT if timed_out else 'cbmc salio con %s: %s' % (proc.returncode, log))]
+        failed = [('', 'vencio a los %d s' % case.limit if timed_out else 'cbmc salio con %s: %s' % (proc.returncode, log))]
     return result, int(counted.group(2)) if counted else 0, time.time() - start, usage.ru_maxrss // 1024, failed
 
 
