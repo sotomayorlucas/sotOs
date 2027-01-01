@@ -359,7 +359,7 @@ Lo que entró (v1.5.0):
   también en `sotsh`.
 - **Comprobado:** una invariante nueva en `check_sdf.py` (I24) con 16 defectos
   plantados; el parser con un millón de pedidos rotos y 23 defectos; la prueba
-  por la red con 85 comprobaciones en las dos arquitecturas y 18 defectos más;
+  por la red con 86 comprobaciones en las dos arquitecturas y 18 defectos más;
   y la página, en un Chrome sin cabeza, con 35.
 
 Está en la sección 3.19 de [ARCHITECTURE.md](ARCHITECTURE.md); lo que cambia en

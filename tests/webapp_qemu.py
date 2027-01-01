@@ -203,6 +203,10 @@ def closed_and_tokenless(q):
         check('GET %s sin token: 401' % path, call(q, 'GET', path)[0] == 401 and call(q, 'GET', path, 'f' * 24)[0] == 401)
     check('con el token de otro arranque: 401', call(q, 'GET', '/api/state', token_for(mounts_of(q) + 1))[0] == 401)
     check('con el token y algo mas pegado: 401', call(q, 'GET', '/api/state', good + '0')[0] == 401 and call(q, 'GET', '/api/state', good[:23])[0] == 401)
+    # Un token distinto cuyo SHA-256 empieza igual que el del bueno: si se comparara solo el comienzo, entraría.
+    first = hashlib.sha256(good.encode()).digest()[0]
+    near = next(t for t in ('%024x' % n for n in range(1, 100000)) if t != good and hashlib.sha256(t.encode()).digest()[0] == first)
+    check('con un token cuyo hash empieza igual que el del bueno: 401 (se compara entero)', call(q, 'GET', '/api/state', near)[0] == 401)
     check('el token en la URL no vale: va en su cabecera', call(q, 'GET', '/api/state?token=' + good)[0] == 401)
     check('una accion sin token: 401', call(q, 'POST', '/api/action', None, b'accion=perfil&arg=deception')[0] == 401)
     time.sleep(1.5)

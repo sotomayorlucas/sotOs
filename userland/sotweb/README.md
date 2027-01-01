@@ -127,7 +127,7 @@ llega a la consola. Un slot que no existe lo rechaza la consola, y queda como
 | `tests/host/web_http_test.c` | el parser y la lista de acciones: pedidos de navegador, uno roto por cada regla, cada prefijo de un pedido bueno, y un millón de pedidos rotos al azar bajo ASan |
 | `tests/web_mutants.py` | 23 defectos plantados en `web_http.c` que esa prueba tiene que ver |
 | `tests/check_sdf.py` (I24) | qué mapea `sot_web`, quién más usa cada región suya, sus canales y su prioridad; 16 defectos plantados |
-| `tests/webapp_qemu.py` | el panel por la red, en las dos arquitecturas: 85 comprobaciones |
+| `tests/webapp_qemu.py` | el panel por la red, en las dos arquitecturas: 86 comprobaciones |
 | `tests/webapp_mutants.py` (`make test-mutants`) | 18 defectos plantados en `sot_web`, `sotsh`, `net_stack` y `sotfs` que la prueba de QEMU tiene que ver |
 
 | `tests/webapp_browser.py` | la página en un Chrome sin cabeza contra el sistema en QEMU: entrar, los clics, los filtros, las capacidades, bajar el paquete, y bytes de un atacante que no se ejecutan. 35 comprobaciones; se omite donde no hay Chrome |

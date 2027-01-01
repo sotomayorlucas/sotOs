@@ -127,15 +127,17 @@ def db_line(q, timeout=20):
     if not m:
         # El renglón del arranque salió partido por más de un proceso y no se pudo rearmar. Qué
         # generación quedó abierta se le puede preguntar a sotfs ahora, con el sistema quieto:
-        # `fs verify` dice la confirmada, con su raíz. No trae cuántos .mrepro ni blobs hay.
+        # `fs verify` dice la confirmada, con su raíz.
         print('  (sotfs dijo: %r)' % lines_of(q.serial(), 'sotfs: ')[-400:])
-        if 'sotfs: sotDB abierta' not in lines_of(q.serial(), 'sotfs: ') or 'CORRUPTA' in q.serial():
+        if 'CORRUPTA' in q.serial():
             return None
         confirmed = [v for v in verify(q) if v['which'] == 'confirmada']
         if not confirmed:
             return None
         print('  (el renglon del arranque no se pudo leer entero: generacion y raiz, de `fs verify`)')
-        return dict(state='abierta', formatted=False, gen=confirmed[0]['gen'], keys=confirmed[0]['keys'], mrepro=None, blobs=None,
+        # Cuántos .mrepro hay también se puede preguntar ahora; cuántos blobs, no: queda sin decir.
+        count = len(MREPRO_LINE.findall(lines_of(sotsh(q, 'fs mrepro', 'sotfs: mrepro'), 'sotfs: ')))
+        return dict(state='abierta', formatted=False, gen=confirmed[0]['gen'], keys=confirmed[0]['keys'], mrepro=count, blobs=None,
                     root=confirmed[0]['root'])
     return dict(state=m.group(1), formatted=bool(m.group(2)), gen=int(m.group(3)), keys=int(m.group(4)),
                 mrepro=int(m.group(5)), blobs=int(m.group(6)), root=m.group(7))
