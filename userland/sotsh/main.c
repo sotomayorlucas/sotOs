@@ -197,13 +197,15 @@ static void cmd_help(void)
         "  mercury log                  ultimos eventos de la frontera\r\n"
         "  shadow status | shadow log   Shadow Twin\r\n"
         "  shadow inject stall          GANCHO DE PRUEBA: cuelga al gemelo en la proxima muestra (watchdog)\r\n"
-        "  slots                        estado de todos los slots (0: LucAs Modbus, 1: nanoVM sotHyper, 2: LucAs DNP3)\r\n"
+        "  slots                        estado de todos los slots (0, 2 y 3: LucAs, 1: nanoVM, 4: dAVE)\r\n"
         "  slot <n> status|start|stop   ciclo de vida de un slot (start o reset lo reinician)\r\n"
+        "  slot <n> load <blob>|builtin  slots 3 y 4: corre un programa firmado de sotDB, o vuelve al del sistema\r\n"
         "  slot 1 console               ultimas lineas de la consola del invitado de la nanoVM\r\n"
         "  slot 1 send <texto>          escribe una linea en la consola del invitado\r\n"
         "  fs status                    sotFS: estado del disco y de la bitacora persistente\r\n"
         "  fs log                       ultimos eventos de la frontera releidos del disco\r\n"
         "  fs mrepro [n]                ultimos .mrepro persistidos; con n, el n-esimo mas nuevo entero\r\n"
+        "  fs export [n]                saca ese .mrepro numerado y firmado, para tools/verify_evidence.py\r\n"
         "  fs blobs | fs put <nombre> <texto> | fs get <nombre>   almacen verificado por SHA-256\r\n"
         "  fs snapshot [release]        sotDB: fija la generacion confirmada y la informa; release suelta las fijadas\r\n"
         "  fs verify                    sotDB: recorre y verifica el arbol entero; muestra generacion y raiz Merkle\r\n"
@@ -503,7 +505,9 @@ static void on_response(orch_peer_t *p)
 {
     static sot_ctl_resp_t r;
     while (orch_poll(p, &r)) {
-        if (image_load_step(p, &r) == IMAGE_LOAD_GOING) continue;
+        image_load_step_t load = image_load_step(p, &r);
+        if (load == IMAGE_LOAD_GOING) continue;
+        if (load == IMAGE_LOAD_NOT_MINE && r.op == SOT_CTL_FS_CHUNK) continue;   /* de una carga abandonada con Ctrl-C */
         if (r.op == SOT_CTL_EVENT) {
             out("\r\033[K");
         }

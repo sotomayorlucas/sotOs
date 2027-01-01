@@ -34,12 +34,14 @@ run "enlaces de la documentacion" python3 tests/check_links.py
 run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" python3 tests/check_lucas_syscalls.py
 run "el lector del serie que usan las pruebas del disco: lineas partidas por otros PDs" python3 tests/sotfs_serial.py
 run "dAVE atiende exactamente 20 funciones de Windows, y su programa no importa otra" python3 tests/check_dave_imports.py
+run "contratos congelados de 1.0: sot/*.h en las dos arquitecturas y el formato en disco de sotDB" python3 tests/check_frozen_contracts.py
 run "imagenes firmadas: el receptor del slot, contra imagenes cortadas, cambiadas, de otra clave y de otro slot" "$B/host/image_test"
 run "anillos de un solo escritor (host)" $B/host/ring_test
 run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
 run "DNP3: CRC-16 y bloques (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/dnp3_link_test $B/host/dnp3_vectors.txt
 run "RESP: largos en decimal (a mano) y contrato (generado), contra un modelo independiente (host)" $B/host/resp_wire_test $B/host/resp_vectors.txt
+run "DNP3: fuzzing acotado de la etapa de enlace, con el mismo resultado en el host, aarch64 y riscv64" python3 tests/dnp3_fuzz.py
 run "maquinas de sesion: el motor que interpreta la tabla de un protocolo (host)" $B/host/session_test
 run "mercury_gate: separacion entre slots y cupos de conexion (host)" $B/host/gate_test
 run "mercury_gate: un slot ausente (host)" $B/host/gate_test sin-slot1

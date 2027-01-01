@@ -53,8 +53,9 @@
  * tiene la entrada cruda. Este PD no tiene camino hacia el almacenamiento.
  *
  * Límites:
- *  - El plazo es una cota inferior en ticks de planificación, no un reloj
- *    (tick.c). Un gemelo lento por falta de CPU puede vencer sin estar colgado.
+ *  - El plazo se cuenta en ticks de planificación, no con un reloj (tick.c). Un
+ *    gemelo lento por falta de CPU puede vencer sin estar colgado; y si la
+ *    máquina se atrasó, los ticks atrasados llegan juntos y vence un poco antes.
  *  - Reiniciar es pedírselo al servidor de ABI del gemelo (`twin_slot_N`), que
  *    es código nuestro. Si ese PD dejara de contestar, se reintenta cada plazo
  *    y se cuenta, pero no hay quien lo reemplace.

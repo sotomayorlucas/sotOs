@@ -1,0 +1,4 @@
+# El formato en disco de sotDB en sotOs 1.0: la zona que resulta de la historia fija de
+# `store_test --dump` (tests/check_frozen_contracts.py). Si cambia, cambió el formato.
+bytes 131072
+sha256 04d68ee3480097bb6ba3b9e01d71be9e6770a3a2be31dff6841791c6ea25e25a

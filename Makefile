@@ -703,6 +703,16 @@ $(B)/host/store_test: tests/host/store_test.c core/sotfs/store.c core/sotfs/stor
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/sotfs -Icore/sotdb/ffi -Imercury/capsules -o $@ $(filter %.c,$^) \
 	    $(B)/host/sotdb_ffi/libsotdb_ffi.a -lpthread
+# Fuzzing acotado de la etapa de enlace de DNP3 (tests/dnp3_fuzz.py): el mismo programa para el host
+# y, con la libc mínima de los invitados, como binario de Linux de la arquitectura del build.
+$(B)/host/dnp3_fuzz: tests/fuzz/dnp3_fuzz.c mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_link.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O2 -Wall -Wextra -DFUZZ_ON_HOST -Imercury/dnp3 -o $@ $(filter %.c,$^)
+$(B)/guest/dnp3_fuzz.elf: tests/fuzz/dnp3_fuzz.c mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_link.h $(B)/guest/linux_libc.o $(B)/guest/crt0.o
+	@mkdir -p $(B)/guest/fuzz
+	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_fuzz.o tests/fuzz/dnp3_fuzz.c
+	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_link.o mercury/dnp3/dnp3_link.c
+	$(Q)$(LD) -static -T $(GUEST)/link.ld $(B)/guest/fuzz/dnp3_fuzz.o $(B)/guest/fuzz/dnp3_link.o $(B)/guest/linux_libc.o $(B)/guest/crt0.o -o $@
 # Las herramientas del host de v0.9: firmar la imagen de un programa y guardarla en un disco apagado.
 $(B)/host/sotimg: tools/sotimg.c mercury/capsules/ed25519.c mercury/capsules/sha256.c core/ipc_contracts/include/sot/image.h $(KEY_H)
 	@mkdir -p $(dir $@)
@@ -775,7 +785,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
@@ -796,12 +806,18 @@ verify-mutants: $(CONTRACT_H)
 	SOTOS_BUILD=$(B) python3 tests/cbmc/run.py --mutants
 	$(MAKE) --no-print-directory -C core/sotdb kani-mutants
 
+# Estrés (v1.0): lo mismo que ya está en `make test`, muchas más veces. Unos 8 minutos.
+stress: all nanovm host-tests
+	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/dnp3_fuzz.py 1000000 12
+	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/persist_two_boots.py
+	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/stress_restarts_qemu.py 12; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
+
 clean:
 	rm -rf $(B)
 
 # Una receta que falla no deja su salida a medio hacer con fecha nueva.
 .DELETE_ON_ERROR:
 
-.PHONY: all run clean nanovm run-nanovm test test-quick host-tests verify verify-mutants
+.PHONY: all run clean nanovm run-nanovm test test-quick host-tests verify verify-mutants stress
 # Las dependencias de este build, sin las de los builds de otras arquitecturas que viven adentro.
 -include $(shell find $(B) -name '*.d' $(if $(filter build,$(B)),$(foreach a,$(ARCHS),-not -path 'build/$(a)/*')) 2>/dev/null)
