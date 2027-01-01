@@ -90,6 +90,7 @@
 #include "shadow_twin0_sk.h"
 #include "shadow_twin2_sk.h"
 #include "shadow_twin3_sk.h"
+#include "shadow_twin6_sk.h"
 
 #define CH_GATE 1
 #define CH_SHELL 2
@@ -101,6 +102,8 @@
 #define CH_TWIN2_CTL 8
 #define CH_TWIN3_STREAM 9
 #define CH_TWIN3_CTL 10
+#define CH_TWIN6_STREAM 11
+#define CH_TWIN6_CTL 12
 
 #define MSG_MAX AUDIT_MSG_MAX
 #define STATUS_OK 0             /* el veredicto "pertenece al contrato" del gate */
@@ -115,10 +118,11 @@ int mc_cvm_accepts(unsigned contract, const uint8_t *msg, size_t len);
 extern const uint8_t modbus_request_cvm1[], modbus_request_cvm1_end[];
 extern const uint8_t dnp3_request_cvm1[], dnp3_request_cvm1_end[];
 extern const uint8_t resp_request_cvm1[], resp_request_cvm1_end[];
+extern const uint8_t http_request_cvm1[], http_request_cvm1_end[];
 
 /* setvar_vaddr en el SDF. Los de un gemelo quedan en 0 si el SDF no lo tiene. */
 uintptr_t tap_vaddr, events_vaddr, twin_stream_vaddr, twin_ctl_vaddr, ctl_vaddr, verdict_vaddr;
-uintptr_t twin2_stream_vaddr, twin2_ctl_vaddr, twin3_stream_vaddr, twin3_ctl_vaddr;
+uintptr_t twin2_stream_vaddr, twin2_ctl_vaddr, twin3_stream_vaddr, twin3_ctl_vaddr, twin6_stream_vaddr, twin6_ctl_vaddr;
 
 /* ------------------------------------------------------------------ */
 /* Estado                                                              */
@@ -169,6 +173,12 @@ static twin_t twins[] = {
       .ch_stream = CH_TWIN3_STREAM, .ch_ctl = CH_TWIN3_CTL, .stream_vaddr = &twin3_stream_vaddr, .ctl_vaddr = &twin3_ctl_vaddr,
       .seed = mc_shadow_twin3_seed, .public_key = mc_shadow_twin3_public,
       .cvm1 = resp_request_cvm1, .cvm1_end = resp_request_cvm1_end },
+    /* v1.4: el servicio HTTP de Windows del slot 6. Su gemelo es otro dAVE con el mismo ejecutable.
+     * Donde la placa no tiene dAVE no hay anillos (twin6_stream_vaddr es 0) y este renglón no se usa. */
+    { .slot = 6, .proto = &audit_http, .node_name = "sotos/twin/6",
+      .ch_stream = CH_TWIN6_STREAM, .ch_ctl = CH_TWIN6_CTL, .stream_vaddr = &twin6_stream_vaddr, .ctl_vaddr = &twin6_ctl_vaddr,
+      .seed = mc_shadow_twin6_seed, .public_key = mc_shadow_twin6_public,
+      .cvm1 = http_request_cvm1, .cvm1_end = http_request_cvm1_end },
 };
 #define NTWINS (sizeof twins / sizeof twins[0])
 

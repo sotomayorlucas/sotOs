@@ -124,15 +124,16 @@ LUCAS_SLOT_2 = 'lucas_slot_2'       # el slot DNP3 (v0.4)
 LUCAS_SLOT_3 = 'lucas_slot_3'       # el slot RESP (v0.8), sin ventana
 DAVE_SLOT = 'dave_slot_4'           # el slot de un programa de Windows (v0.9): solo donde la placa tiene dAVE
 LUCAS_SLOT_5 = 'lucas_slot_5'       # el slot HTTP (v1.3), sin ventana y sin gemelo
+DAVE_SLOT_6 = 'dave_slot_6'         # el servicio HTTP de Windows (v1.4), con gemelo: solo donde la placa tiene dAVE
 VMM = 'sothyper_vmm_0'
 VM = 'sotbox_nanovm_0'
-SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2', 'sotbox_3', 'twinbox_3', 'sotbox_4', 'sotbox_5'}
+SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2', 'sotbox_3', 'twinbox_3', 'sotbox_4', 'sotbox_5', 'sotbox_6', 'twinbox_6'}
 # Todo lo que corre código no confiable de un slot o lo aloja.
 SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2', LUCAS_SLOT_3, 'sotbox_3', DAVE_SLOT, 'sotbox_4',
-             LUCAS_SLOT_5, 'sotbox_5'}
+             LUCAS_SLOT_5, 'sotbox_5', DAVE_SLOT_6, 'sotbox_6'}
 # Cada slot con lo que tiene adentro: el PD que habla con el gate y su invitado.
 SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'), (LUCAS_SLOT_3, 'sotbox_3'),
-               (DAVE_SLOT, 'sotbox_4'), (LUCAS_SLOT_5, 'sotbox_5'))
+               (DAVE_SLOT, 'sotbox_4'), (LUCAS_SLOT_5, 'sotbox_5'), (DAVE_SLOT_6, 'sotbox_6'))
 # Los únicos PDs que pueden estar entre dos slots.
 # Z Server (v1.1): el compositor de antes es z-core (el mecanismo); z-wm es la política y z_tick,
 # el tic de su watchdog. Los drivers de entrada y de video (z-drv-input y z-drv-video en el diseño)
@@ -150,12 +151,14 @@ GATE_SLOTS = {LUCAS_SLOT: ('3', 'slot0_vaddr', 'mr_stream_gate_slot0_a2b'),
               LUCAS_SLOT_2: ('9', 'slot2_vaddr', 'mr_stream_gate_slot2_a2b'),
               LUCAS_SLOT_3: ('10', 'slot3_vaddr', 'mr_stream_gate_slot3_a2b'),
               DAVE_SLOT: ('11', 'slot4_vaddr', 'mr_stream_gate_slot4_a2b'),
-              LUCAS_SLOT_5: ('12', 'slot5_vaddr', 'mr_stream_gate_slot5_a2b')}
+              LUCAS_SLOT_5: ('12', 'slot5_vaddr', 'mr_stream_gate_slot5_a2b'),
+              DAVE_SLOT_6: ('13', 'slot6_vaddr', 'mr_stream_gate_slot6_a2b')}
 # Shadow Twin (mercury/shadow_twin/shadow.c): por cada slot auditado, el gemelo (su servidor de
 # ABI y su sotBox), y con qué canales y símbolos lo ve mercury_shadow: flujo y control.
 TWINS = {LUCAS_SLOT: ('twin_slot_0', 'twinbox_0', ('3', '4'), ('twin_stream_vaddr', 'twin_ctl_vaddr'), 'twin0'),
          LUCAS_SLOT_2: ('twin_slot_2', 'twinbox_2', ('7', '8'), ('twin2_stream_vaddr', 'twin2_ctl_vaddr'), 'twin2'),
-         LUCAS_SLOT_3: ('twin_slot_3', 'twinbox_3', ('9', '10'), ('twin3_stream_vaddr', 'twin3_ctl_vaddr'), 'twin3')}
+         LUCAS_SLOT_3: ('twin_slot_3', 'twinbox_3', ('9', '10'), ('twin3_stream_vaddr', 'twin3_ctl_vaddr'), 'twin3'),
+         DAVE_SLOT_6: ('twin_slot_6', 'twinbox_6', ('11', '12'), ('twin6_stream_vaddr', 'twin6_ctl_vaddr'), 'twin6')}
 GATE_OBSERVERS = {'mercury_shadow': '2', Z_CORE: '5', 'mercury_ui': '6'}
 # Canales del VMM (execution/sothyper/vmm.c).
 VMM_CHANNELS = {'mercury_gate': '1', 'sotsh_orch': '2', Z_CORE: '3'}
@@ -197,7 +200,7 @@ MULTI_WRITER_ALLOWED = {
     'mr_gpu_events', 'mr_gpu_req', 'mr_gpu_resp',
     'mr_blkq_req', 'mr_blkq_resp',
     'mr_slot0_guest', 'mr_twin0_guest', 'mr_slot1_guest_ram', 'mr_slot2_guest', 'mr_twin2_guest',
-    'mr_slot3_guest', 'mr_twin3_guest', 'mr_slot4_guest', 'mr_slot5_guest',
+    'mr_slot3_guest', 'mr_twin3_guest', 'mr_slot4_guest', 'mr_slot5_guest', 'mr_slot6_guest', 'mr_twin6_guest',
 }
 TICK = 'shadow_tick'
 # ---- sotTrace (v1.3) ----
@@ -227,11 +230,12 @@ Z_MUTANTS = tuple(range(79, 96))
 DECOY_MUTANTS = (96,)       # v1.2: lo que haría falta para mudar el realismo de los señuelos a la frontera
 TRACE_MUTANTS = (97, 98, 99, 100, 106, 107, 108, 109, 110)     # v1.3: sotTrace (101 a 105 son los propios de RISC-V)
 SLOT5_MUTANTS = tuple(range(111, 118))                          # v1.3: el slot HTTP
+SLOT6_MUTANTS = tuple(range(118, 126))                          # v1.4: el servicio HTTP de Windows y su gemelo (solo donde hay dAVE)
 SLOT1_SHM = ('mr_wl_slot1_shm', 'mr_wl_slot1b_shm', 'mr_wl_slot1c_shm')
 MUTANTS = (GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS + Z_MUTANTS + DECOY_MUTANTS
-           + TRACE_MUTANTS + SLOT5_MUTANTS)
+           + TRACE_MUTANTS + SLOT5_MUTANTS + SLOT6_MUTANTS)
 NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35, 95}
-RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS + DISPLAY_MUTANTS) + tuple(range(101, 106))
+RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS + DISPLAY_MUTANTS + SLOT6_MUTANTS) + tuple(range(101, 106)) + (126,)
 NANO_MUTANTS = tuple(range(1, 13))
 
 
@@ -250,8 +254,10 @@ class Desktop:
         self.has_slot1 = bool(self.board.get('HAS_SOTHYPER'))
         self.has_slot4 = bool(self.board.get('HAS_DAVE'))
         # Lo que esta placa no tiene: la nanoVM, el programa de Windows, o los dos.
-        self.absent = (set() if self.has_slot1 else {VMM, VM}) | (set() if self.has_slot4 else {DAVE_SLOT, 'sotbox_4'})
-        absent_tags = tuple(tag for tag, there in (('slot1', self.has_slot1), ('slot4', self.has_slot4)) if not there)
+        # Los dos slots de Windows (4 y 6) y el gemelo del 6 existen donde hay dAVE.
+        self.absent = (set() if self.has_slot1 else {VMM, VM}) | (set() if self.has_slot4 else {DAVE_SLOT, 'sotbox_4', DAVE_SLOT_6, 'sotbox_6', 'twin_slot_6', 'twinbox_6'})
+        absent_tags = tuple(tag for tag, there in (('slot1', self.has_slot1), ('slot4', self.has_slot4), ('slot6', self.has_slot4), ('twin6', self.has_slot4)) if not there)
+        self.twins = {slot: t for slot, t in TWINS.items() if slot not in self.absent}
         self.slot_side = SLOT_SIDE - self.absent
         self.sotboxes = SOTBOXES - self.absent
         self.slot_groups = tuple(g for g in SLOT_GROUPS if g[0] not in self.absent)
@@ -261,7 +267,7 @@ class Desktop:
         self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if not any(tag in mr for tag in absent_tags)}
         # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 130
         # con los cinco slots; 17 de esas son del slot 1 y 8 del slot 4.
-        self.contract_regions = 136 + (33 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
+        self.contract_regions = 136 + (33 if self.has_slot1 else 0) + (24 if self.has_slot4 else 0)
         self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if not any(tag in pair[1] for tag in absent_tags))
 
     def layout_defs(self):
@@ -753,7 +759,27 @@ def load(mutant=0, p=None):
     elif mutant == 116:  # el slot 5 lee el registro de eventos de la frontera (lo que mandaron los demás)
         add_map(root, LUCAS_SLOT_5, 'mr_merc_events', 'r', '0x41000000')
     elif mutant == 117:  # el canal del gate hacia el slot 5 con otro número que el que usa gate.c
-        retarget_channel(root, 'mercury_gate', LUCAS_SLOT_5, '12', '13')
+        retarget_channel(root, 'mercury_gate', LUCAS_SLOT_5, '12', '14')
+    # ---- v1.4: el slot 6 (un servicio HTTP de Windows sobre dAVE) y su gemelo ----
+    elif mutant == 118:  # canal directo de net_stack al slot 6
+        add_channel(root, 'net_stack', DAVE_SLOT_6)
+    elif mutant == 119:  # el slot 6 lee las cápsulas del otro slot de Windows
+        add_map(root, DAVE_SLOT_6, 'mr_stream_gate_slot4_a2b', 'r', '0x41000000')
+    elif mutant == 120:  # los dos programas de Windows comparten memoria
+        add_map(root, 'sotbox_6', 'mr_slot4_guest', 'rw', '0x41000000')
+    elif mutant == 121:  # el gemelo del slot 6 ve la memoria del slot 6 de verdad
+        add_map(root, 'twin_slot_6', 'mr_slot6_guest', 'r', '0x62000000')
+    elif mutant == 122:  # el gemelo del slot 6 con un canal hacia la frontera
+        add_channel(root, 'twin_slot_6', 'mercury_gate')
+    elif mutant == 123:  # el flujo y el control hacia el gemelo del slot 6, cruzados
+        retarget_channel(root, 'mercury_shadow', 'twin_slot_6', '11', '14')
+    elif mutant == 124:  # doble escritor: el slot 6 puede escribir las cápsulas que le manda el gate
+        set_perms(root, DAVE_SLOT_6, 'mr_stream_gate_slot6_a2b', 'rw')
+    elif mutant == 125:  # el invitado del gemelo del slot 6 tiene un canal: un sotBox no tiene ninguno
+        add_channel(root, 'twinbox_6', 'mercury_shadow', '1', '14')
+    elif mutant == 126:  # aparece el servicio de Windows del slot 6 en una placa que no puede tener ninguno
+        ET.SubElement(root, 'protection_domain', name=DAVE_SLOT_6, priority='100')
+        add_channel(root, 'mercury_gate', DAVE_SLOT_6, '13', '1')
     elif mutant == 95:   # el VMM escribe la pagina donde z-core le contesta a su segundo cliente
         set_perms(root, VMM, 'mr_z_slot1b_done', 'rw')
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
@@ -1003,7 +1029,7 @@ def check(root, p=None):
     # entrada ni dispositivos. Tiene menos prioridad que la frontera y que sotfs. Y nada de lo que
     # corre o aloja código no confiable alcanza una región de sotTrace.
     trace, tick = node(root, TRACE), node(root, TRACE_TICK)
-    twin_pds = {twin for twin, _, _, _, _ in TWINS.values()}
+    twin_pds = {twin for twin, _, _, _, _ in p.twins.values()}
     expect(dict(maps[TRACE]) == {**{mr: 'r' for mr in TRACE_SOURCES}, 'mr_trace_fs': 'rw', 'mr_trace_fs_ack': 'r',
                                  'mr_ctl_shell_trace_a2b': 'r', 'mr_ctl_shell_trace_a2b_ack': 'rw',
                                  'mr_ctl_shell_trace_b2a': 'rw', 'mr_ctl_shell_trace_b2a_ack': 'r'}, f'I23: {TRACE} mapea {dict(maps[TRACE])}')
@@ -1039,7 +1065,7 @@ def check(root, p=None):
     # I19. Shadow Twin. Cada slot auditado tiene su gemelo; mercury_shadow lo ve por los canales
     # y símbolos que usa shadow.c; y un gemelo no tiene más mundo que mercury_shadow y su sotBox.
     twin_side = set()
-    for slot, (twin, box, channels, symbols, tag) in sorted(TWINS.items()):
+    for slot, (twin, box, channels, symbols, tag) in sorted(p.twins.items()):
         twin_side |= {twin, box}
         expect(adj[twin] == {'mercury_shadow', box}, f'I19: vecinos de {twin}: {sorted(adj[twin])}')
         expect(adj[box] == {twin}, f'I19: vecinos de {box}: {sorted(adj[box])}')
@@ -1054,7 +1080,7 @@ def check(root, p=None):
         expect(alone == {twin, box}, f'I19: sin mercury_shadow, {twin} todavia alcanza {sorted(alone - {twin, box})}')
         expect(not any(mr.startswith('mr_wl_') for mr in maps[twin]), f'I19: {twin} tiene una ventana')
         expect(slot in p.gate_slots, f'I19: {slot} tiene gemelo pero no es un slot del gate')
-    expect(adj['mercury_shadow'] == twin_side - {box for _, box, _, _, _ in TWINS.values()}
+    expect(adj['mercury_shadow'] == twin_side - {box for _, box, _, _, _ in p.twins.values()}
            | {'mercury_gate', 'sotsh_orch', 'mercury_ui', TICK, TRACE},        # sot_trace lee su registro de eventos (I23)
            f"I19: vecinos de mercury_shadow: {sorted(adj['mercury_shadow'])}")
     from_net_no_gate = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
@@ -1090,7 +1116,7 @@ def check(root, p=None):
 
 def not_here(region):
     """¿La región NO es de un slot que solo tiene el escritorio de referencia (1, sotHyper; 4, dAVE)?"""
-    return 'slot1' not in region and 'slot4' not in region
+    return not any(tag in region for tag in ('slot1', 'slot4', 'slot6', 'twin6'))
 
 
 def without_slot1(names):
@@ -1117,7 +1143,7 @@ def pd_shape(root, name):
     irq_ids = sorted(i.get('id') for i in n.findall('irq'))
     ends = sorted((e.get('id'), e.get('pp', ''), other.get('pd')) for ch in root.findall('channel')
                   for e in ch.findall('end') for other in ch.findall('end')
-                  if e.get('pd') == name and other is not e and other.get('pd') not in (VMM, DAVE_SLOT))
+                  if e.get('pd') == name and other is not e and other.get('pd') not in (VMM, DAVE_SLOT, DAVE_SLOT_6, 'twin_slot_6'))
     return attrs, image, sorted(maps), setvars, irq_ids, ends
 
 
@@ -1383,6 +1409,10 @@ LAYOUT_PAIRS = (
     ('L_BLKQ_REGION_SIZE', 'mr_blkq_resp', 'size'), ('L_FS_LOG_RING', 'mr_fs_gate_log', 'size'),
     ('L_VERDICT_RING', 'mr_shadow_verdict', 'size'), ('L_CTL_RING', 'mr_ctl_shell_fs_a2b', 'size'),
     ('L_CTL_RING', 'mr_ctl_shell_fs_b2a', 'size'),
+    # v1.4: el slot 6 y su gemelo
+    ('L_SLOT6_GUEST_SIZE', 'mr_slot6_guest', 'size'), ('L_SLOT6_GUEST_SIZE', 'mr_twin6_guest', 'size'),
+    ('L_STREAM_RING', 'mr_stream_gate_slot6_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_shadow_twin6_a2b', 'size'),
+    ('L_CTL_RING', 'mr_ctl_shell_slot6_a2b', 'size'), ('L_CTL_RING', 'mr_ctl_shadow_twin6_a2b', 'size'),
     # v1.3: el slot 5
     ('L_SLOT5_GUEST_SIZE', 'mr_slot5_guest', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot5_a2b', 'size'),
     ('L_STREAM_RING', 'mr_stream_gate_slot5_b2a', 'size'), ('L_CTL_RING', 'mr_ctl_shell_slot5_a2b', 'size'),

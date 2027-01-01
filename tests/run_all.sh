@@ -59,6 +59,7 @@ run "compositor: clics, arrastre, buffers y marcos; desde v1.4 repartos del mosa
 run "Z Server v2: 27 defectos plantados en el mosaico y el tamaño, que las dos pruebas anteriores tienen que ver" python3 tests/zwm_mutants.py
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
 run "dAVE: el cargador de PE32+ con un ejecutable de Windows ARM64 de verdad, y roto de todas las formas (host)" $B/host/pe_test $B/guest/gauge.exe
+run "dAVE: el mismo cargador con el servicio HTTP de Windows, que trae datos inicializados y una tabla con reubicaciones (host)" $B/host/pe_test $B/guest/httpd.exe
 run "el invitado es un binario Linux: corre en la emulacion de usuario de QEMU" python3 tests/guest_on_linux.py
 run "cargador de invitados con el invitado DNP3 (host)" $B/host/loader_test $B/guest/dnp3_outstation.elf
 run "el invitado DNP3 (opendnp3 sin modificar) es un binario Linux: corre en la emulacion de usuario de QEMU, dentro de las 17 llamadas" python3 tests/dnp3_guest_on_linux.py
@@ -84,6 +85,7 @@ run "Z Server en QEMU: z-wm muerto y colgado con el escritorio en uso; z-core si
 run "Z Server v2 en QEMU: los tres repartos, la division, promover, tamaño con teclado y con puntero, y z-wm reiniciado con todo eso en su lugar" python3 tests/zwm_qemu.py
 run "la huella de red vista desde el cable, en QEMU: produccion sale tal cual, los senuelos con su TTL, ventana, opciones, demora y excepciones" python3 tests/net_persona_qemu.py
 run "HTTP/1.1 estricto en QEMU: el slot 5 detras de la frontera; lo ambiguo no llega, solo lectura en vivo, señuelos en deception y lo que manda el atacante, guardado y firmado" python3 tests/http_qemu.py
+run "un servicio de Windows detras de la frontera, en QEMU: httpd.exe sobre dAVE en el slot 6; datos, reubicaciones, argumentos y entorno; solo lectura en vivo; Shadow Twin con su gemelo dAVE" skippable python3 tests/dave_http_qemu.py
 run "sotTrace en QEMU: eventos de las cuatro fuentes, el paquete forense firmado, su verificacion afuera, siete falsificaciones y un segundo arranque" python3 tests/trace_qemu.py
 run "persistencia en QEMU: los .mrepro de Shadow Twin en sotDB sobreviven a un reinicio con el mismo disco; fs snapshot y fs verify; watchdog del gemelo; bitacora dañada" python3 tests/persist_two_boots.py
 run "evidencia firmada que sale de la maquina y programas firmados que entran por sotDB, en QEMU; y el disco vuelto atras" python3 tests/evidence_qemu.py

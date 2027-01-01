@@ -6,7 +6,7 @@
  * función que importa a un trampolín que hace una llamada que seL4 no reconoce;
  * la falta llega acá, y este PD hace lo que haría esa función o contesta un error.
  *
- * Qué es y qué no. Atiende las 20 funciones de dave_api.h, de kernel32 y de
+ * Qué es y qué no. Atiende las 27 funciones de dave_api.h (20 hasta v1.3), de kernel32 y de
  * ws2_32, y ninguna más: alcanza para un servicio de consola que habla por red.
  * No es Windows ni aspira a serlo: no hay hilos, archivos, registro, ventanas,
  * DLL propias, excepciones estructuradas ni TEB. Un programa que importe otra
@@ -36,16 +36,34 @@
 #include "pe_image.h"
 #include "slot_link.h"
 #include "win_cpu.h"
-#include "gate_slot4_pk.h"
+/* Qué slot es este binario. El mismo dave.c sirve a más de uno (v1.4): el Makefile le dice cuál con
+ * -D. Sin nada, es el slot 4 de siempre. El gemelo de Shadow Twin de un slot dAVE es este mismo
+ * archivo con otro par (mercury_shadow) y otra clave, como el de LucAs. */
+#ifndef DAVE_LABEL
+#define DAVE_LABEL "slot4"
+#define DAVE_NUMBER 4
+#define DAVE_NODE_NAME "sotos/slot/4"
+#define DAVE_LINK_PK_HEADER "gate_slot4_pk.h"
+#define DAVE_CONTRACT_HEADER "modbus_tcp_request.h"
+#define DAVE_CONTRACT_HASH MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH
+#define DAVE_GUEST_SIZE L_SLOT4_GUEST_SIZE
+#define DAVE_PORT L_SLOT4_PORT
+#define DAVE_COMMAND_LINE "gauge.exe"
+#define DAVE_ENVIRONMENT "SOTOS_SLOT=4\0"
+#endif
+#ifndef DAVE_PEER_NAME
+#define DAVE_PEER_NAME "sotos/pd/mercury_gate"
+#endif
+#include DAVE_LINK_PK_HEADER
 #define MC_LINK_NAMED_ONLY       /* MC_LINK_PUBLIC es la del enlace con el gate, y no esta */
 #include "images_pk.h"
-#include "modbus_tcp_request.h"
+#include DAVE_CONTRACT_HEADER
 
 #define CH_GATE 1
 #define CH_ORCH 3
 #define CHILD 0
-#define NODE_NAME "sotos/slot/4"
-#define PEER_NAME "sotos/pd/mercury_gate"
+#define NODE_NAME DAVE_NODE_NAME
+#define PEER_NAME DAVE_PEER_NAME
 
 /* setvar_vaddr en el SDF */
 uintptr_t guest_vaddr, gate_vaddr, ctl_vaddr;
@@ -67,7 +85,7 @@ typedef struct handle {
 #define CONSOLE_LINE 80u
 
 /* Códigos de error de Windows (winerror.h, winsock2.h) de lo que acá puede fallar. */
-enum { ERROR_INVALID_HANDLE = 6, ERROR_NOACCESS = 998, WSAEFAULT = 10014, WSAEINVAL = 10022, WSAEMFILE = 10024,
+enum { ERROR_INVALID_HANDLE = 6, ERROR_ENVVAR_NOT_FOUND = 203, ERROR_NOACCESS = 998, WSAEFAULT = 10014, WSAEINVAL = 10022, WSAEMFILE = 10024,
        WSAENOTSOCK = 10038, WSAEAFNOSUPPORT = 10047, WSAENOBUFS = 10055, WSAECONNRESET = 10054 };
 #define SOCKET_ERROR 0xffffffffull
 #define INVALID_SOCKET (~0ull)
@@ -198,6 +216,70 @@ static bool do_ExitProcess(void)
     return false;
 }
 
+/* ---- v1.4: argumentos, entorno y lo que un servicio llama de rutina ---- */
+
+/* La línea de comandos y el entorno los fija quien arma el sistema (DAVE_COMMAND_LINE y
+ * DAVE_ENVIRONMENT): el programa los lee, nadie los cambia en ejecución. Están en la página de
+ * argumentos del invitado: la línea al principio, y el entorno (`NOMBRE=valor` terminados en 0, y un
+ * 0 más al final) en su segunda mitad. */
+#define ENV_AT (PE_ARGS_BYTES / 2)
+static const char command_line[] = DAVE_COMMAND_LINE;
+static const char environment[] = DAVE_ENVIRONMENT;
+_Static_assert(sizeof command_line <= ENV_AT && sizeof environment + 1 <= PE_ARGS_BYTES - ENV_AT, "los argumentos y el entorno entran en su pagina");
+
+static void args_write(void)
+{
+    uint8_t *page = pe_ptr(&mem, image.args, PE_ARGS_BYTES);
+    if (!page) return;
+    memcpy(page, command_line, sizeof command_line);
+    memcpy(page + ENV_AT, environment, sizeof environment);
+}
+
+/* Devuelve siempre la misma dirección: la de la línea en la página de argumentos. */
+static bool do_GetCommandLineA(void) { return ret(image.args); }
+
+/* GetEnvironmentVariableA(nombre, buffer, tamaño): el largo del valor, sin el 0, si entró; lo que
+ * haría falta (con el 0) si no entró; 0 y ERROR_ENVVAR_NOT_FOUND si no existe. El nombre se compara
+ * tal cual: Windows no distingue mayúsculas acá, y esto sí. */
+static bool do_GetEnvironmentVariableA(void)
+{
+    uint64_t name_at = win_arg(&regs, 0), size = win_arg(&regs, 2) & 0xffffffffu;
+    char name[64];
+    uint32_t n = 0;
+    for (;; n++) {
+        const char *c = pe_ptr(&mem, name_at + n, 1);
+        if (!c || n == sizeof name) return fail(0, ERROR_NOACCESS);
+        name[n] = *c;
+        if (!*c) break;
+    }
+    for (const char *e = environment; *e; e += strlen(e) + 1) {
+        if (n == 0 || strncmp(e, name, n) || e[n] != '=') continue;
+        uint32_t len = (uint32_t)strlen(e + n + 1);
+        if (size < len + 1) return ret(len + 1);
+        char *out = pe_ptr(&mem, win_arg(&regs, 1), len + 1);
+        if (!out) return fail(0, ERROR_NOACCESS);
+        memcpy(out, e + n + 1, len + 1);
+        return ret(len);
+    }
+    return fail(0, ERROR_ENVVAR_NOT_FOUND);
+}
+
+/* Stub: hay un solo proceso y siempre tiene el mismo número. */
+static bool do_GetCurrentProcessId(void) { return ret(4); }
+
+/* Stub: como GetTickCount64, cuenta llamadas. El slot no tiene reloj, a propósito. */
+static bool do_QueryPerformanceCounter(void)
+{
+    uint64_t at = win_arg(&regs, 0);
+    uint64_t *out = pe_ptr(&mem, at, 8);
+    if (!out || (at & 7)) return fail(0, ERROR_NOACCESS);
+    *out = ++n_ticks;
+    return ret(1);
+}
+
+/* Stub: se acepta y no hace nada. No hay consola que mande Ctrl+C. */
+static bool do_SetConsoleCtrlHandler(void) { return ret(1); }
+
 static bool do_GetLastError(void) { return ret(last_error); }
 static bool do_GetProcessHeap(void) { return ret(PROCESS_HEAP); }
 static bool do_Sleep(void) { return ret(0); }
@@ -307,6 +389,27 @@ static bool on_socket(void)
     return handle_of(win_arg(&regs, 0)) ? ret(0) : fail(SOCKET_ERROR, WSAENOTSOCK);
 }
 
+/* v1.4. `shutdown` se acepta y no hace nada: la conexión se cierra con closesocket. */
+static bool do_shutdown(void) { return on_socket(); }
+
+/* v1.4. getsockname(socket, dirección, largo): AF_INET, el puerto que el sistema le dio a este slot
+ * y la dirección 0.0.0.0. El programa no elige su puerto, pero puede preguntar cuál es. */
+static bool do_getsockname(void)
+{
+    uint64_t len_at = win_arg(&regs, 2);
+    int32_t *len = pe_ptr(&mem, len_at, 4);
+    if (!handle_of(win_arg(&regs, 0))) return fail(SOCKET_ERROR, WSAENOTSOCK);
+    if (!len || (len_at & 3) || *len < 16) return fail(SOCKET_ERROR, WSAEFAULT);
+    uint8_t *address = pe_ptr(&mem, win_arg(&regs, 1), 16);
+    if (!address) return fail(SOCKET_ERROR, WSAEFAULT);
+    memset(address, 0, 16);
+    address[0] = 2;                                     /* AF_INET, en el orden de la máquina */
+    address[2] = (uint8_t)(DAVE_PORT >> 8);             /* el puerto, en orden de red */
+    address[3] = (uint8_t)DAVE_PORT;
+    *len = 16;
+    return ret(0);
+}
+
 static bool do_bind(void) { return on_socket(); }
 static bool do_setsockopt(void) { return on_socket(); }
 static bool do_WSACleanup(void) { return ret(0); }
@@ -377,6 +480,7 @@ static bool slot_start(void)
         sddf_dprintf("dave: el ejecutable no se carga (motivo %d) %s\n", load_status, missing);
         return false;
     }
+    args_write();
     heap_now = image.heap;
     last_block = 0;
     state = SOT_SLOT_RUNNING;
@@ -423,7 +527,7 @@ static void say_u(uint64_t v)
 static void say_status(void)
 {
     static const char *const names[] = { "detenido", "corriendo", "termino", "FALTA" };
-    say("slot4 [dAVE] ");
+    say(DAVE_LABEL " [dAVE] ");
     say(names[state]);
     if (state == SOT_SLOT_EXITED) {
         say(" con codigo ");
@@ -473,7 +577,7 @@ static void control_start(void)
 {
     if (state == SOT_SLOT_RUNNING) microkit_pd_stop(CHILD);
     if (slot_start()) {
-        say("slot4 iniciado");
+        say(DAVE_LABEL " iniciado");
         return;
     }
     resp.status = SOT_CTL_EINVAL;
@@ -486,7 +590,7 @@ static void control_image(uint32_t at, uint32_t total, const uint8_t *chunk, uin
 {
     if (total == 0) {
         image_forget(&loaded);
-        say("slot4 vuelve a la imagen del sistema: ");
+        say(DAVE_LABEL " vuelve a la imagen del sistema: ");
         control_start();
         return;
     }
@@ -497,12 +601,12 @@ static void control_image(uint32_t at, uint32_t total, const uint8_t *chunk, uin
         control_start();
         say(", version ");
         say_u(image_version);
-        sddf_dprintf("slot4: imagen de sotDB version %u, firma y SHA-256 verificados\n", image_version);
+        sddf_dprintf(DAVE_LABEL ": imagen de sotDB version %u, firma y SHA-256 verificados\n", image_version);
         return;
     }
     resp.status = SOT_CTL_EINVAL;
     say(image_why(status));
-    sddf_dprintf("slot4: imagen de sotDB rechazada: %s\n", image_why(status));
+    sddf_dprintf(DAVE_LABEL ": imagen de sotDB rechazada: %s\n", image_why(status));
 }
 
 static void control_receive(void)
@@ -518,14 +622,14 @@ static void control_receive(void)
         resp.len = 0;
         switch (q.op) {
         case SOT_CTL_PING:
-            say("dAVE de slot4 vivo");
+            say("dAVE de " DAVE_LABEL " vivo");
             break;
         case SOT_CTL_STATUS:
             say_status();
             break;
         case SOT_CTL_SLOT_STOP:
             slot_stop();
-            say("slot4 detenido");
+            say(DAVE_LABEL " detenido");
             break;
         case SOT_CTL_SLOT_START:
             control_start();
@@ -555,10 +659,10 @@ static void flush_notifications(void)
 
 void init(void)
 {
-    mem = (pe_mem_t){ (uint8_t *)guest_vaddr, L_GUEST_BASE, L_SLOT4_GUEST_SIZE };
+    mem = (pe_mem_t){ (uint8_t *)guest_vaddr, L_GUEST_BASE, DAVE_GUEST_SIZE };
     sot_duplex_open(&ctl, (void *)ctl_vaddr, L_CTL_RING, 1);
-    image_init(&loaded, 4, mc_images_public);
-    slot_link_init(&link, (void *)gate_vaddr, L_STREAM_RING, NODE_NAME, PEER_NAME, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH, MC_LINK_PUBLIC);
+    image_init(&loaded, DAVE_NUMBER, mc_images_public);
+    slot_link_init(&link, (void *)gate_vaddr, L_STREAM_RING, NODE_NAME, PEER_NAME, DAVE_CONTRACT_HASH, MC_LINK_PUBLIC);
     slot_start();
     flush_notifications();
 }

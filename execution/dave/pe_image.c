@@ -238,7 +238,7 @@ pe_status_t pe_load(const pe_mem_t *m, const uint8_t *file, size_t len, pe_start
     im.preferred = rd64(opt + OPT_IMAGE_BASE);
     uint32_t headers = rd32(opt + OPT_SIZE_OF_HEADERS), entry = rd32(opt + OPT_ENTRY);
     uint64_t image_end = (im.size + PAGE - 1) & ~(PAGE - 1);
-    if (im.size == 0 || im.size > PE_IMAGE_MAX || image_end + PAGE + 2 * STACK_BYTES > m->size) return PE_E_RANGE;
+    if (im.size == 0 || im.size > PE_IMAGE_MAX || image_end + PAGE + PE_ARGS_BYTES + 2 * STACK_BYTES > m->size) return PE_E_RANGE;
     if (headers > len || headers > im.size || entry == 0 || entry > im.size - 4 || (entry & 3)) return PE_E_RANGE;
 
     memset(m->host, 0, m->size);                        /* un arranque no hereda nada del anterior */
@@ -252,7 +252,8 @@ pe_status_t pe_load(const pe_mem_t *m, const uint8_t *file, size_t len, pe_start
 
     out->entry = m->guest_base + entry;
     out->trampolines = m->guest_base + image_end;
-    out->heap = out->trampolines + PAGE;
+    out->args = out->trampolines + PAGE;
+    out->heap = out->args + PE_ARGS_BYTES;
     out->heap_end = m->guest_base + m->size - STACK_BYTES;
     out->sp = m->guest_base + m->size - 64;             /* alineada a 16, con el espacio de cortesía de la convención */
     return PE_OK;

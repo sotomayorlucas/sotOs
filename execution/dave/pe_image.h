@@ -8,6 +8,13 @@
  * Qué acepta: PE32+ (magia 0x20B), ARM64, ejecutable, de consola, con secciones
  * enteras dentro de la imagen y la imagen entera dentro de la región; imports por
  * nombre de kernel32.dll y ws2_32.dll que estén en la lista; reubicaciones DIR64.
+ * Las secciones se copian todas, sean de código o de datos (.text, .rdata, .data,
+ * .pdata, .reloc): lo que en el archivo mide menos que en memoria queda en cero,
+ * que es como llega .bss. La imagen se carga donde está la región, no donde el
+ * archivo prefiere: toda dirección absoluta que trae (una tabla de punteros en
+ * .rdata, un puntero inicializado en .data) se corrige con sus reubicaciones.
+ * Los permisos de cada sección NO se aplican: la región entera es de lectura,
+ * escritura y ejecución para el programa (el plano del sistema es estático).
  * Qué rechaza, por su nombre: otra máquina, DLL, GUI, .NET, TLS, imports
  * demorados, imports por ordinal, y cualquier función o biblioteca de más. Lo que
  * no entiende no lo ignora: no lo carga.
@@ -41,10 +48,13 @@ typedef struct pe_mem {
     uint64_t size;
 } pe_mem_t;
 
-/* La región queda: imagen | trampolines (una página) | heap | pila. */
+#define PE_ARGS_BYTES 4096u             /* la página de argumentos y entorno */
+
+/* La región queda: imagen | trampolines (una página) | argumentos y entorno (una página) | heap | pila. */
 typedef struct pe_start {
     uint64_t entry, sp;
     uint64_t trampolines;               /* dirección del trampolín de la función 0 */
+    uint64_t args;                      /* una página en cero, que llena quien carga (v1.4): la línea de comandos y el entorno */
     uint64_t heap, heap_end;
 } pe_start_t;
 

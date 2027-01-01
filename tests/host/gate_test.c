@@ -47,6 +47,7 @@
 #include "gate_slot3_pk.h"
 #include "gate_slot4_pk.h"
 #include "gate_slot5_pk.h"
+#include "gate_slot6_pk.h"
 #include "modbus_tcp_request.h"
 #include "modbus_tcp_response.h"
 #include "dnp3_request.h"
@@ -58,14 +59,14 @@
 #include "http_wire.h"
 
 /* Lo que el gate exporta como PD. */
-extern uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, slot5_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr,
+extern uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, slot5_vaddr, slot6_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr,
     shadow_events_vaddr, fs_log_vaddr, shadow_verdict_vaddr;
 void init(void);
 void notified(microkit_channel ch);
 
 /* Canales del gate en el SDF (mercury/gate/gate.c). */
 enum { CH_NET = 1, CH_SHADOW = 2, CH_SLOT0 = 3, CH_SHELL = 4, CH_COMPOSITOR = 5, CH_UI = 6, CH_SLOT1 = 7, CH_FS = 8,
-       CH_SLOT2 = 9, CH_SLOT3 = 10, CH_SLOT4 = 11, CH_SLOT5 = 12 };
+       CH_SLOT2 = 9, CH_SLOT3 = 10, CH_SLOT4 = 11, CH_SLOT5 = 12, CH_SLOT6 = 13 };
 
 unsigned stub_notified[STUB_MAX_CHANNELS];
 
@@ -81,7 +82,7 @@ static const uint8_t ILLEGAL_FUNCTION[] = { 0, 2, 0, 0, 0, 3, 1, 0x86, 1 };
 /* Los vecinos del gate                                                */
 /* ------------------------------------------------------------------ */
 
-#define NSLOTS 6
+#define NSLOTS 7
 static sot_duplex_t net_end, slot_end[NSLOTS], shell_end;
 static sot_ring_t tap_end;
 static sot_ring_t fs_end;           /* la prueba hace de sotfs: consume la evidencia */
@@ -152,7 +153,7 @@ static void net_data(uint16_t conn, const uint8_t *msg, uint32_t len)
     send_record(&net_end, CH_NET, SOT_STREAM_DATA, conn, msg, len);
 }
 
-static const microkit_channel slot_channel[NSLOTS] = { CH_SLOT0, CH_SLOT1, CH_SLOT2, CH_SLOT3, CH_SLOT4, CH_SLOT5 };
+static const microkit_channel slot_channel[NSLOTS] = { CH_SLOT0, CH_SLOT1, CH_SLOT2, CH_SLOT3, CH_SLOT4, CH_SLOT5, CH_SLOT6 };
 
 /* El id global (el que usan net_stack y el gate) del lugar `place` del cupo de `slot`. */
 static uint16_t net_id(int slot, unsigned place)
@@ -220,6 +221,7 @@ static void setup(bool with_others)
     void *slot3 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *slot4 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *slot5 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
+    void *slot6 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *ctl = region(SOT_DUPLEX_SPAN(L_CTL_RING));
     void *tap = region(L_TAP_RING + SOT_RING_ACK_BYTES);
     void *fs_log = region(L_FS_LOG_RING + SOT_RING_ACK_BYTES);
@@ -231,6 +233,7 @@ static void setup(bool with_others)
     slot3_vaddr = with_others ? (uintptr_t)slot3 : 0;
     slot4_vaddr = with_others ? (uintptr_t)slot4 : 0;
     slot5_vaddr = with_others ? (uintptr_t)slot5 : 0;
+    slot6_vaddr = with_others ? (uintptr_t)slot6 : 0;
     fs_log_vaddr = with_others ? (uintptr_t)fs_log : 0;
     shadow_verdict_vaddr = (uintptr_t)verdict;
     sot_ring_init(&verdict_end, verdict, L_VERDICT_RING);
@@ -248,6 +251,7 @@ static void setup(bool with_others)
     sot_duplex_open(&slot_end[3], slot3, L_STREAM_RING, 1);
     sot_duplex_open(&slot_end[4], slot4, L_STREAM_RING, 1);
     sot_duplex_open(&slot_end[5], slot5, L_STREAM_RING, 1);
+    sot_duplex_open(&slot_end[6], slot6, L_STREAM_RING, 1);
     sot_duplex_open(&shell_end, ctl, L_CTL_RING, 0);
     sot_ring_attach(&tap_end, tap, L_TAP_RING);
     sot_ring_attach(&fs_end, fs_log, L_FS_LOG_RING);
@@ -257,6 +261,7 @@ static void setup(bool with_others)
     receiver(&slot_rx[3], "sotos/slot/3", mc_gate_slot3_public, RESP_REQUEST_V1_GRAMMAR_HASH);
     receiver(&slot_rx[4], "sotos/slot/4", mc_gate_slot4_public, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH);
     receiver(&slot_rx[5], "sotos/slot/5", mc_gate_slot5_public, HTTP_REQUEST_V1_GRAMMAR_HASH);
+    receiver(&slot_rx[6], "sotos/slot/6", mc_gate_slot6_public, HTTP_REQUEST_V1_GRAMMAR_HASH);
 }
 
 /* ------------------------------------------------------------------ */
@@ -711,7 +716,7 @@ static void test_quota_isolation(void)
             net_data(net_id(other, L_SLOT_CONNS - 1), DNP3_READ_CLASS0, sizeof DNP3_READ_CLASS0);
         } else if (other == 3) {
             net_data(net_id(other, L_SLOT_CONNS - 1), (const uint8_t *)"*1\r\n$4\r\nPING\r\n", 14);
-        } else if (other == 5) {
+        } else if (other == 5 || other == 6) {
             net_data(net_id(other, L_SLOT_CONNS - 1), (const uint8_t *)"GET / HTTP/1.1\r\nHost: a\r\n\r\n", 27);
         } else {
             net_data(net_id(other, L_SLOT_CONNS - 1), READ_0_2, sizeof READ_0_2);
@@ -1696,6 +1701,23 @@ static void test_http(void)
     ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
     CHECK(strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "contrato http") != NULL, "`mercury status` muestra el contrato del slot 5");
     CHECK(strstr(ask_gate(SOT_CTL_STATUS, 6, 0), "tabla de senuelos: panel-web") != NULL, "y su detalle, la tabla de senuelos");
+    /* El slot 6 (v1.4) habla el mismo protocolo con otra clave: lo que es del 5 no lo abre el 6, y al revés. */
+    net_open(net_id(6, 0), L_SLOT6_PORT);
+    drain_all();
+    sync_receiver(6);
+    net_data(net_id(6, 0), (const uint8_t *)GET_ROOT, sizeof GET_ROOT - 1);
+    record_t six = take_record(&slot_end[6]);
+    CHECK(six.got && open_as(6, &six, &payload, &len) == MC_CAP_OK && len == sizeof GET_ROOT - 1 && open_as(5, &six, &payload, &len) != MC_CAP_OK,
+          "HTTP por :8081 llega al slot 6, sellado con SU clave: el slot 5 no lo puede abrir");
+    CHECK(!take_record(&slot_end[5]).got && last_event().slot == 6, "y el slot 5 no se entera");
+    sot_tap_hdr_t tapped;
+    static uint8_t sample[sizeof tapped + PROTO_MSG_MAX];
+    int got_tap = 0, n;
+    while ((n = sot_ring_get_rec(&tap_end, sample, sizeof sample)) > 0) {
+        memcpy(&tapped, sample, sizeof tapped);
+        got_tap = n;
+    }
+    CHECK(got_tap == (int)(sizeof tapped + sizeof GET_ROOT - 1) && tapped.slot == 6, "el slot 6 tiene gemelo: su pedido va al tap de Shadow Twin");
     drain_all();
 }
 

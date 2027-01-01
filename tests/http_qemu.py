@@ -54,8 +54,8 @@ def check(name, cond, detail=''):
 class Client:
     """Una conexión TCP al slot 5, para mandar bytes tal cual y leer respuestas enteras."""
 
-    def __init__(self, q):
-        self.sock = socket.create_connection(('127.0.0.1', q.host_port5), timeout=10)
+    def __init__(self, q, port=None):
+        self.sock = socket.create_connection(('127.0.0.1', port or q.host_port5), timeout=10)
         self.pending = b''
 
     def send(self, data):
@@ -128,9 +128,9 @@ def with_body(method, path, body, extra=b''):
     return method + b' ' + path + b' HTTP/1.1\r\n' + HOST + extra + b'Content-Length: %d\r\n\r\n' % len(body) + body
 
 
-def one(q, data, **kw):
+def one(q, data, port=None, **kw):
     """Una conexión, un pedido, su respuesta (o None) y si la conexión quedó cortada."""
-    c = Client(q)
+    c = Client(q, port)
     try:
         r = c.ask(data, **kw)
         return r, (c.closed(2.0) if r is None else False)

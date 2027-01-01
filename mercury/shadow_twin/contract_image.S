@@ -22,3 +22,10 @@ dnp3_request_cvm1_end:
 resp_request_cvm1:
     .incbin RESP_CVM1_PATH
 resp_request_cvm1_end:
+
+    .global http_request_cvm1
+    .global http_request_cvm1_end
+    .balign 16
+http_request_cvm1:
+    .incbin HTTP_CVM1_PATH
+http_request_cvm1_end:
