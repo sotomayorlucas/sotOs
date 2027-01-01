@@ -1110,6 +1110,13 @@ y está dicho abajo.
 - *En las pruebas:* el puerto 8080 era "el puerto que no tiene slot" en dos
   casos de `gate_test`, y el servidor de notas atiende de a un cliente, así que
   preguntarle por otra conexión con una abierta no contesta.
+- *Una carrera en `desktop_apps_qemu.py`, que apareció en el cierre.* La prueba
+  abría la terminal del invitado apenas contestaba su servidor, sin esperar a
+  que el cliente de demostración abriera sus dos ventanas. Las flotantes se
+  ubican por orden de llegada: con la máquina cargada la terminal llegaba
+  primero, quedaba en otro lugar y diez comprobaciones miraban píxeles
+  equivocados. Falló en la corrida de cierre (las dos arquitecturas a la vez,
+  recién compiladas) y pasaba sola. Ahora espera a que esa ventana esté.
 
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
