@@ -6,6 +6,8 @@
  *                    mensajes: ningún OPERATE pasa sin su SELECT confirmado
  *   HARNESS_TURN     la tabla de RESP (mercury/gate/proto_resp.c), igual: toda respuesta que
  *                    sale es de la clase del único pedido pendiente
+ *   HARNESS_HTTP     la tabla de HTTP (mercury/gate/proto_http.c), igual: de a un pedido, y la
+ *                    respuesta que sale tiene la forma que le toca a ese pedido
  *
  * Qué se comprueba:
  *   S1  ningún acceso fuera de la tabla, de la sesión ni de la clave del evento, que mide lo
@@ -16,6 +18,8 @@
  *       misma marca y clave, y entre el SELECT y él no hubo otro SELECT, otro OPERATE ni otro
  *       pedido. La recíproca también: con esa historia, pasa.
  *   S4  RESP: ningún pedido pasa con otro sin contestar, y ninguna respuesta de otra clase.
+ *   S5  HTTP: ningún pedido pasa con otro sin contestar; una respuesta sin Content-Length sale
+ *       solo si el pedido pendiente era un HEAD, y una con Content-Length solo si no lo era.
  *
  * Las tablas son las del sistema: se incluyen los .c que las definen. Lo que NO se comprueba
  * acá es que cada protocolo arme bien el evento de un mensaje (eso es tests/host/gate_test.c).
@@ -117,6 +121,31 @@ int main(void)
         }
         if (!pass) return 0;            /* el gate corta la conexión */
         pending = request ? e.event : NSTATES;
+    }
+    return 0;
+}
+
+#elif defined(HARNESS_HTTP)
+#include "proto_http.c"
+int main(void)
+{
+    session_t s = { 0 };
+    bool pending = false, head = false;     /* hay un pedido sin contestar, y era un HEAD */
+    for (unsigned k = 0; k < STEPS; k++) {
+        session_event_t e = { .event = nondet_u8() };
+        __CPROVER_assume(e.event <= GOT_BARE);
+        bool pass = session_step(&one_at_a_time, &s, &e);
+        bool request = e.event == ASK || e.event == ASK_HEAD;
+        __CPROVER_assert(s.state < NSTATES, "S1 el estado existe");
+        if (request) {
+            __CPROVER_assert(pass == !pending, "S5 un pedido pasa si y solo si no hay otro pendiente");
+        } else {
+            __CPROVER_assert(pass == (pending && (e.event == GOT_BARE) == head),
+                             "S5 una respuesta sale si y solo si tiene la forma que le toca al pedido pendiente");
+        }
+        if (!pass) return 0;                /* el gate corta la conexión */
+        pending = request;
+        head = e.event == ASK_HEAD;
     }
     return 0;
 }

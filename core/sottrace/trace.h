@@ -16,7 +16,9 @@
 #include <stdint.h>
 #include <sot/trace.h>
 
+#ifndef TRACE_TAIL              /* el arnés de CBMC la achica: el código es el mismo */
 #define TRACE_TAIL 128u         /* registros recientes que se guardan en memoria para `trace tail` */
+#endif
 
 typedef struct trace_source {
     const sot_mev_log_t *log;   /* NULL: esa fuente no está en este sistema */

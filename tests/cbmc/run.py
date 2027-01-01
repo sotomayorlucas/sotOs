@@ -6,7 +6,9 @@
   ring      core/ipc_contracts/include/sot/ring.h, el anillo de un solo escritor
   capsule   mercury/capsules/capsule_open.c y capsule_seal.c, con el reconocedor generado de MCP1
   resp      mercury/resp/resp_wire.c, los largos en decimal de RESP, escritos a mano
-  session   mercury/gate/session.c y las tablas de sesión de DNP3 y de RESP
+  session   mercury/gate/session.c y las tablas de sesión de DNP3, de RESP y de HTTP
+  http      mercury/http/http_wire.c, las líneas y cabeceras de HTTP/1.1, escritas a mano
+  trace     core/sottrace/trace.c, la lógica de sotTrace (el hash, abstraído)
 
 Qué se comprueba y con qué cotas está en el encabezado de cada arnés (*_harness.c). Este
 programa los reparte en casos independientes, los corre a la vez y junta los resultados.
@@ -22,7 +24,7 @@ corrida. Nunca cuenta como aprobado.
 `--mutants` planta defectos en una COPIA de los fuentes y exige que el arnés los encuentre: es
 lo que dice que las aserciones se alcanzan y que las suposiciones no las vacían.
 
-uso: tests/cbmc/run.py [--mutants] [--jobs N] [FAMILIA ...]
+uso: tests/cbmc/run.py [--mutants] [--jobs N] [--only TEXTO] [FAMILIA ...]
 sale con 0 si todo cierra, 1 si algo falla o no concluye, 77 si CBMC no está en _cache.
 """
 import argparse
@@ -46,7 +48,7 @@ TIME_LIMIT = 150                # segundos por caso; los más largos tardan meno
 MEMORY_LIMIT = 2 * 1024 ** 3    # bytes de espacio de direcciones por caso
 # Lo que se reserva por caso al decidir cuántos van a la vez: los de RESP usan hasta 910 MiB, los
 # demás no pasan de 230.
-MEMORY_PER_JOB = {'resp': 1000 * 1024 ** 2}
+MEMORY_PER_JOB = {'resp': 1000 * 1024 ** 2, 'http': 1000 * 1024 ** 2, 'trace': 1300 * 1024 ** 2}
 MEMORY_PER_JOB_OTHERS = 300 * 1024 ** 2
 
 CHECKS = ['--no-standard-checks', '--bounds-check', '--pointer-check', '--pointer-overflow-check',
@@ -72,8 +74,16 @@ SOURCES = {
              ['--unsigned-overflow-check', '--slice-formula', '--sat-solver', 'cadical']),
     # Los arneses de las tablas incluyen el .c del protocolo, con sus reconocedores generados.
     'session': (['mercury/gate/session.c'],
-                ['mercury/gate', 'mercury/dnp3', 'mercury/resp', 'core/ipc_contracts/include', '@gen'],
+                ['mercury/gate', 'mercury/dnp3', 'mercury/resp', 'mercury/http', 'core/ipc_contracts/include', '@gen'],
                 ['--slice-formula', '--drop-unused-functions']),
+    # HTTP (v1.4). Como RESP: un lector de texto, con una cota por lazo.
+    # Sin la última opción un mensaje de más de 64 bytes se trata como un solo valor, y un byte
+    # cualquiera vuelve cualquiera a todo el mensaje: el problema deja de entrar.
+    'http': (['mercury/http/http_wire.c'], ['mercury/http', '@gen'],
+             ['--unsigned-overflow-check', '--slice-formula', '--sat-solver', 'cadical', '--max-field-sensitivity-array-size', '320']),
+    # sotTrace (v1.4). El arnés incluye trace.c: le cambia cómo se lee el índice de una fuente.
+    'trace': ([], ['core/sottrace', 'core/ipc_contracts/include', 'mercury/capsules'],
+              ['--slice-formula', '--sat-solver', 'cadical']),
     # Z Server (v1.1). El arnés de zsurface incluye el .c: le cambia cómo se lee la página.
     'zsurface': ([], ['userland/zserver', 'core/ipc_contracts/include'],
                  ['--unsigned-overflow-check', '--slice-formula', '--sat-solver', 'cadical']),
@@ -87,6 +97,8 @@ FAMILIES = {
     'capsule': 'capsulas MCP1: memoria, que se exige para aceptar, y que un rechazo no cambia nada',
     'resp': 'RESP, largos en decimal: memoria, cotas, y que delimitar y reconocer no se contradicen',
     'session': 'maquinas de sesion: ningun OPERATE sin su SELECT, ninguna respuesta de otra clase',
+    'http': 'HTTP, lineas y cabeceras: memoria, y que lo aceptado tiene un solo final posible',
+    'trace': 'sotTrace: con las fuentes hostiles, memoria; numeros sin saltos, fuente cierta y los recientes',
     'zsurface': 'Z Server, superficies: con la pagina del cliente cambiando en cada lectura, lo aceptado cabe en su region',
     'zscene': 'Z Server, escena y recorte: la vista, a que le pega el puntero y la copia final de pixeles',
 }
@@ -96,6 +108,12 @@ RING_CAPS = (1, 4, 8, 16, 23, 32)       # bytes de datos: potencias de 2, y una 
 RESP_LEN_MAX = 20
 SESSION_STEPS = 6
 FIFO_CAPS = (1, 4, 8, 16, 23)           # dos registros simbólicos en 32 bytes ya no entran en el tiempo
+# HTTP: bytes todos cualesquiera por función (más no entra en la memoria de un caso), y cabeceras por pedido con forma.
+HTTP_ANY_FRAME, HTTP_ANY_REQUEST, HTTP_ANY_RESPONSE = 12, 6, 8
+HTTP_HEADERS = 3
+# sotTrace: eventos por página, registros recientes y lecturas del índice por llamada.
+TRACE_CAP, TRACE_TAIL_SMALL, TRACE_READS = 3, 3, 12
+TRACE_ORDER_CAP = 2                     # con la página quieta el lazo recorre todos sus eventos: con 3 un caso usa 1,8 GiB
 
 
 def dnp3_user(n):
@@ -128,6 +146,119 @@ def session(what, unwind, steps=SESSION_STEPS):
     return Case('session', what.lower(), ['HARNESS_' + what, 'STEPS=%d' % steps], unwind)
 
 
+# HTTP: el mensaje es una forma con huecos (tests/cbmc/http_harness.c): `shape` es el texto y `mask`
+# dice qué bytes son fijos ('.'), cualesquiera ('?') o una letra en cualquier mayúscula ('^').
+# Los nombres van en minúscula: el hueco 'c' deja una letra en cualquiera de las dos.
+HTTP_LINES = {'H': 'host:a', 'C': 'content-length:1', 'T': 'transfer-encoding:x', 'X': 'xy:z'}
+HTTP_FIRST = {'REQUEST': 'POST / HTTP/1.1', 'RECORD': 'POST /a HTTP/1.1', 'RESPONSE': 'HTTP/1.1 200 OK', 'WIRE': 'GET / HTTP/1.1'}
+
+
+def c_text(text):
+    return ''.join('\\x%02x""' % ord(ch) if ch in '\r\n"\\' or not ch.isprintable() else ch for ch in text)
+
+
+def http_case(what, name, shape, mask, extra=()):
+    t = len(shape)
+    loops = {'is_token.0': 17, 'is_name.0': min(18, t) + 1, 'is_word.0': min(10, t) + 1, 'method_op.0': 8, 'http_method_name.0': 8,
+             'read_length.0': 5, 'find_crlf.0': t + 1, 'find_head_end.0': t + 1, 'split_header.0': t + 1, 'split_header.1': t + 1,
+             'split_header.2': t + 1, 'has_header.0': t // 2 + 2, 'check_header.0': min(33, t) + 1, 'check_header.1': t + 1,
+             'check_head.0': t // 2 + 2, 'check_request_line.0': t + 1, 'check_request_line.1': t + 1, 'put_counted.0': t + 1,
+             'check_status_line.0': t + 1, 'http_peek_method.0': t + 1, 'oracle_named.0': 18}
+    return Case('http', '%s %s' % (what.lower(), name), ['HARNESS_' + what, 'SHAPE="%s"' % c_text(shape), 'MASK="%s"' % mask] + list(extra),
+                t + 6, ['--unwindset', ','.join('%s:%d' % kv for kv in loops.items())])
+
+
+def http_any(only, n):
+    """`n` bytes cualesquiera, por una sola de las funciones."""
+    return http_case('WIRE', '%s bytes=%d' % (only.lower(), n), 'x' * n, '?' * n, ['WIRE_' + only])
+
+
+def http_shape(what, kinds, holes='Vb', body=None, first=''):
+    """La línea inicial, las cabeceras de `kinds` (letras de HTTP_LINES) y `body` bytes de cuerpo (si no se
+    dice, uno cuando hay Content-Length y ninguno cuando no: así el mensaje se puede aceptar). `holes`
+    dice qué queda cualquiera: 'V' el valor de cada cabecera, 'C' el de cada Content-Length, 'b' el cuerpo, 'v<i>' el valor de
+    la cabecera i, 'c<i>.<k>' la letra k de su nombre en cualquier mayúscula, 'f<k>' el byte k de la
+    línea inicial."""
+    holes = holes.split(',') if ',' in holes or holes[:1] in 'vcf' else list(holes)
+    natural = 1 if 'C' in kinds else 0
+    body = natural if body is None else body
+    line = first or HTTP_FIRST[what]
+    shape, mask = line + '\r\n', ''.join('?' if 'f%d' % k in holes else '.' for k in range(len(line))) + '..'
+    for i, kind in enumerate(kinds):
+        text = HTTP_LINES[kind]
+        marks = ['.'] * len(text)
+        if 'v%d' % i in holes or 'V' in holes or ('C' in holes and kind == 'C'):
+            marks[-1] = '?'
+        for k in range(len(text)):
+            if 'c%d.%d' % (i, k) in holes:
+                marks[k] = '^'
+        shape, mask = shape + text + '\r\n', mask + ''.join(marks) + '..'
+    name = '%s%s%s %s' % ('respuesta ' if first.startswith('HTTP') else '', kinds or '-', '+%d' % body if body != natural else '', ','.join(holes))
+    return http_case(what, name, shape + '\r\n' + 'b' * body, mask + '..' + ('?' if 'b' in holes else '.') * body)
+
+
+def http_sequences(kinds, longest):
+    """Todas las secuencias de cabeceras de hasta `longest`, con repeticiones."""
+    found, last = [''], ['']
+    for _ in range(longest):
+        last = [s + k for s in last for k in kinds]
+        found += last
+    return found
+
+
+def http_cases():
+    # Memoria, con todos los bytes cualesquiera: cada función hasta donde el resolvedor llega.
+    cases = [http_any('REQUEST', n) for n in range(HTTP_ANY_REQUEST, 0, -1)]
+    cases += [http_any('RESPONSE', n) for n in range(HTTP_ANY_RESPONSE, 0, -1)]
+    cases += [http_any('FRAME', n) for n in range(HTTP_ANY_FRAME, 0, -1)]
+    # Las cinco funciones sobre pedidos y respuestas con forma: también el lector equivocado.
+    cases += [http_shape('WIRE', k, first=first) for first in (HTTP_FIRST['REQUEST'], HTTP_FIRST['RESPONSE']) for k in ('HCT', 'CX', 'H', '')]
+    # Pedidos: todas las secuencias de hasta tres cabeceras, con todo valor y el cuerpo cualesquiera.
+    cases += [http_shape('REQUEST', k) for k in ('HCTX', 'HXCC')]
+    cases += [http_shape('REQUEST', k) for k in reversed(http_sequences('HCTX', HTTP_HEADERS))]
+    cases += [http_shape('REQUEST', k, body=body) for k, body in (('HC', 0), ('HC', 2), ('HC', 3), ('CH', 2), ('H', 1), ('HT', 1))]
+    # Cada letra del nombre de las tres cabeceras que importan, en cualquier mayúscula.
+    for kind in 'HCT':
+        kinds = 'H' if kind == 'H' else 'H' + kind
+        cases += [http_shape('REQUEST', kinds, 'c%d.%d' % (len(kinds) - 1, k))
+                  for k, ch in enumerate(HTTP_LINES[kind].split(':')[0]) if ch.isalpha()]
+    # Cada byte de la línea inicial.
+    cases += [http_shape('REQUEST', 'H', 'f%d' % k) for k in range(len(HTTP_FIRST['REQUEST']))]
+    # El registro de un pedido aceptado, y el reconocedor generado sobre él.
+    cases += [http_shape('RECORD', k, 'f6,V,b', body=body) for k, body in (('HCXX', 1), ('HCX', 1), ('HC', 2), ('HC', 1), ('HX', 0), ('H', 0), ('HC', 0))]
+    # Respuestas.
+    cases += [http_shape('RESPONSE', k) for k in reversed(http_sequences('CTX', 2))]
+    cases += [http_shape('RESPONSE', 'C', 'f%d,V,b' % k) for k in (9, 10, 11)]
+    cases += [http_shape('RESPONSE', k, body=body) for k, body in (('C', 0), ('C', 2), ('X', 1))]
+    return cases
+
+
+def trace(what, defines, unwind, loops=None):
+    return Case('trace', what.lower(), ['HARNESS_' + what] + defines, unwind,
+                ['--unwindset', ','.join('%s:%d' % kv for kv in loops.items())] if loops else [])
+
+
+TRACE_SIZES = ['CAP=%du' % TRACE_CAP, 'TRACE_TAIL=%du' % TRACE_TAIL_SMALL]
+
+
+def trace_hostile(which, turn):
+    case = trace('HOSTILE', TRACE_SIZES + ['HOSTILE_PAGE', 'READS=%du' % TRACE_READS, 'WHICH=%du' % which, 'TURN=%du' % turn], 10, {'from_source.0': TRACE_READS // 2 + 2})
+    case.name = 'hostile fuente=%d turno=%d' % (which, turn)
+    return case
+
+
+
+
+def trace_order(which, turn):
+    case = trace('ORDER', ['CAP=%du' % TRACE_ORDER_CAP, 'TRACE_TAIL=%du' % TRACE_TAIL_SMALL, 'WHICH=%du' % which, 'TURN=%du' % turn], 10,
+                 {'from_source.0': TRACE_ORDER_CAP + 3})
+    case.name = 'order fuente=%d turno=%d' % (which, turn)
+    return case
+
+
+TRACE_RECENT = trace('RECENT', TRACE_SIZES, 10)
+
+
 ZS_SNAPSHOT = Case('zsurface', 'snapshot', ['HARNESS_SNAPSHOT', 'HOSTILE_PAGE'], 6)
 ZS_PIXEL = Case('zsurface', 'pixel', ['HARNESS_SNAPSHOT', 'HOSTILE_PAGE', 'PIXEL_SIDE=64u'], 6)
 # Con la página hostil cada lectura ya devuelve cualquier cosa: reintentar la copia no agrega casos.
@@ -154,7 +285,9 @@ def all_cases():
     cases += [ring_op('CONSUMER', op, cap) for op in ('READ', 'PEEK', 'REC') for cap in RING_CAPS]
     cases += [ring_op('PRODUCER', op, cap) for op in ('WRITE', 'REC') for cap in RING_CAPS]
     cases += [resp_wire(what, n) for n in range(RESP_LEN_MAX, 0, -1) for what in ('REQUEST', 'REPLY', 'FRAME')]
-    cases += [session('SELECT', 20), session('TURN', 12), session('ENGINE', 10)]
+    cases += [session('SELECT', 20), session('TURN', 12), session('HTTP', 12), session('ENGINE', 10)]
+    cases += http_cases()
+    cases += [trace_hostile(which, turn) for which in range(4) for turn in range(4)] + [trace_order(which, turn) for which in range(4) for turn in range(4)] + [TRACE_RECENT]
     cases += [ZS_SNAPSHOT, ZS_PIXEL, ZS_FIND, ZS_STABLE, zscene('APPLY', 4), zscene('APPLY', 6), zscene('HIT', 4), ZSC_BLIT]
     cases += [CAPSULE_OPEN] + [capsule_seal(n) for n in range(CAPSULE_PAYLOAD_MAX + 8, -1, -1)]
     return cases
@@ -166,6 +299,8 @@ LINK_C, OPEN_C, SEAL_C = 'mercury/dnp3/dnp3_link.c', 'mercury/capsules/capsule_o
 RESP_C, SESSION_C = 'mercury/resp/resp_wire.c', 'mercury/gate/session.c'
 ZSURFACE_C, ZSCENE_C, SCENE_C, DECOR_C = (('userland/zserver/%s.c' % n) for n in ('zsurface', 'zscene', 'scene', 'decor'))
 DNP3_P, RESP_P = 'mercury/gate/proto_dnp3.c', 'mercury/gate/proto_resp.c'
+HTTP_C, HTTP_P, TRACE_C = 'mercury/http/http_wire.c', 'mercury/gate/proto_http.c', 'core/sottrace/trace.c'
+MEV_H = 'core/ipc_contracts/include/sot/mercury_events.h'
 MUTANTS = [
     (LINK_C, 'return n >= total ? (int)total : 0;', 'return n + 1 >= total ? (int)total : 0;', [DNP3_FRAME_SIZE],
      'da por completa una trama a la que le falta un byte'),
@@ -223,6 +358,47 @@ MUTANTS = [
      [session('TURN', 12)], 'da por respuesta de un GET un texto'),
     ('@gen/mcp1_envelope.h', 'if (w > c->end - c->pos) return COMIC_E_TRUNC;', '', [CAPSULE_OPEN],
      'el reconocedor generado lee un entero sin comprobar que este entero'),
+    # ---- HTTP (v1.4) ----
+    (HTTP_C, '        return other_length ? HTTP_WIRE_E_TE_AND_CL : HTTP_WIRE_E_TRANSFER;', '        (void)other_length;',
+     [http_shape('REQUEST', 'HT')], 'deja pasar un pedido con Transfer-Encoding'),
+    (HTTP_C, '        if (head->has_length) return HTTP_WIRE_E_LENGTH;\n', '', [http_shape('REQUEST', 'HCC')], 'deja pasar dos Content-Length'),
+    (HTTP_C, '    if (len - head->end != (head->has_length ? head->length : 0)) return HTTP_WIRE_E_BODY;\n', '', [http_shape('REQUEST', 'HC')],
+     'acepta un cuerpo que no mide lo que dice Content-Length'),
+    (HTTP_C, '    has_header(b, first + 2, head_end, "content-length", &body);\n', '', [http_shape('REQUEST', 'HC')],
+     'delimita sin mirar Content-Length: corta antes del cuerpo'),
+    (HTTP_C, '        if (!is_visible(b[i]) && !is_blank(b[i])) return HTTP_WIRE_E_HEADER;\n', '', [http_shape('REQUEST', 'H')],
+     'acepta un CR o un LF sueltos en el valor de una cabecera'),
+    (HTTP_C, 'for (uint32_t i = 0; i + 3 < n; i++) {', 'for (uint32_t i = 0; i + 2 < n; i++) {', [http_any('FRAME', 4)],
+     'busca la linea vacia un byte mas alla del mensaje'),
+    (HTTP_C, 'if (head->has_host || h.value_at == h.value_end) return HTTP_WIRE_E_HOST;', 'if (h.value_at == h.value_end) return HTTP_WIRE_E_HOST;',
+     [http_shape('REQUEST', 'HH')], 'deja pasar dos Host'),
+    (HTTP_C, "return c >= 'A' && c <= 'Z' ? (uint8_t)(c + ('a' - 'A')) : c;", 'return c;', [http_shape('REQUEST', 'HT', 'c1.0')],
+     'compara los nombres de las cabeceras mirando las mayusculas: TRANSFER-ENCODING pasa'),
+    (HTTP_C, 'if (len > 255 || cap - *at < 1 + len) return false;', 'if (len > 255 || cap - *at < len) return false;',
+     [http_shape('WIRE', 'H', first='POST / HTTP/1.1')], 'olvida el byte del largo al medir el registro'),
+    (HTTP_C, '    record[out++] = (uint8_t)view.headers;', '    record[out++] = (uint8_t)(view.headers + 1);', [http_shape('RECORD', 'HC', 'f6,V,b')],
+     'el registro dice una cabecera de mas'),
+    (HTTP_C, '    record[HTTP_REC_SIZED] = head.has_length;', '    record[HTTP_REC_SIZED] = 1;', [http_shape('RESPONSE', 'X')],
+     'el registro de una respuesta dice siempre que traia Content-Length'),
+    (HTTP_P, '{ WANTS_HEAD, GOT_BARE,  0, IDLE,       SESSION_PASS },', '{ WANTS_HEAD, GOT_SIZED, 0, IDLE,       SESSION_PASS },',
+     [session('HTTP', 12)], 'da por respuesta de un HEAD una con Content-Length'),
+    # ---- sotTrace (v1.4) ----
+    (TRACE_C, '(uint32_t)((bytes - sizeof(sot_mev_log_t)) / sizeof(sot_mev_t));', '(uint32_t)(bytes / sizeof(sot_mev_t));', [trace_hostile(0, 0)],
+     'cree que en la pagina entra un evento mas: no descuenta el encabezado'),
+    (TRACE_C, 'if (!sot_mev_next(s->log, s->cap, &s->cursor, &out->ev)) return 0;', 'if (!sot_mev_next(s->log, s->log->cap, &s->cursor, &out->ev)) return 0;',
+     [trace_hostile(1, 1)], 'le cree a la pagina cuantos eventos tiene'),
+    (MEV_H, '    *out = l->ev[*cursor % cap];', '    *out = l->ev[*cursor % (cap + 1)];', [trace_hostile(2, 2)], 'lee un evento mas alla de la pagina'),
+    (TRACE_C, '    r->seq = ++t->seq;', '    r->seq = t->seq++;', [trace_order(0, 0)], 'repite el numero del registro anterior'),
+    (TRACE_C, '        out->source = (uint8_t)source;\n        if (!sot_mev_next', '        out->source = (uint8_t)t->turn;\n        if (!sot_mev_next',
+     [trace_order(1, 1)], 'le pone a un registro la fuente que sigue en el turno'),
+    (TRACE_C, '        if (sot_trace_wanted(out->ev.kind)) return 1;', '        return 1;', [trace_order(2, 2)], 'guarda tambien lo que el contrato dice que no'),
+    (TRACE_C, '            uint64_t lost = written - s->cap - s->cursor;', '            uint64_t lost = written - s->cursor;', [trace_order(3, 3)],
+     'dice que se perdieron mas eventos de los que fueron'),
+    (TRACE_C, '    t->tail[(r->seq - 1) % TRACE_TAIL] = *r;', '    t->tail[r->seq % TRACE_TAIL] = *r;', [trace_order(0, 1)], 'guarda los recientes corridos un lugar'),
+    (TRACE_C, '        if (slot >= 0 && (int)sot_trace_slot(&r->ev) != slot) continue;\n', '', [TRACE_RECENT], 'pedir los de un slot los da todos'),
+    (TRACE_C, '(int)sot_trace_slot(&r->ev) != slot) continue;', 'sot_trace_slot(&r->ev) != (uint8_t)slot) continue;', [TRACE_RECENT],
+     'toma un slot de 256 o mas por su resto (el defecto que este arnes encontro)'),
+    (TRACE_C, 'back < have && n < max; back++)', 'back < have && n <= max; back++)', [TRACE_RECENT], 'deja un registro mas que el tope pedido'),
     # ---- Z Server (v1.1) ----
     (ZSURFACE_C, '    if (mine->active_buf_idx >= mine->num_bufs) return ZS_E_INDEX;\n', '', [ZS_SNAPSHOT], 'no mira que el indice de buffer exista'),
     (ZSURFACE_C, '    uint32_t span = mine->stride * mine->height;\n    if ((offset & 3u) || (uint64_t)offset + span > (uint64_t)frame_bytes) return ZS_E_BOUNDS;',
@@ -330,7 +506,8 @@ def plant(index, mutant):
         raise SystemExit('el defecto %d ya no se puede plantar: no esta %r en %s' % (index, old, path))
     copy = OUT / 'mutants' / str(index)
     # Una cabecera se busca por -I: la copia conserva la parte de la ruta con que se la incluye.
-    target = copy / ('sot/ring.h' if path == RING_H else Path(path).name)
+    include = 'core/ipc_contracts/include/'
+    target = copy / (path[len(include):] if path.startswith(include) else Path(path).name)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text.replace(old, new, 1))
     return path, copy
@@ -357,6 +534,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     parser.add_argument('--mutants', action='store_true')
     parser.add_argument('--jobs', type=int, default=0)
+    parser.add_argument('--only', default='', help='solo los casos cuyo nombre contiene este texto')
     parser.add_argument('families', nargs='*', metavar='FAMILIA')
     args = parser.parse_args()
     if not set(args.families) <= set(FAMILIES):
@@ -373,7 +551,7 @@ def main():
     print('CBMC %s%s' % (
         subprocess.run([str(CBMC), '--version'], capture_output=True, text=True).stdout.split()[0],
         ', defectos plantados' if args.mutants else ''))
-    failed = run_mutants(families, args.jobs) if args.mutants else run_cases([c for c in all_cases() if c.family in families], args.jobs)
+    failed = run_mutants(families, args.jobs) if args.mutants else run_cases([c for c in all_cases() if c.family in families and args.only in c.name], args.jobs)
     print('  %.0f s' % (time.time() - start))
     return 1 if failed else 0
 
