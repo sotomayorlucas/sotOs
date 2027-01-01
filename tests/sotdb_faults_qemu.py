@@ -44,7 +44,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
-from qemu_harness import DISK_BYTES, blank_disk, lines_of, split_pattern
+from qemu_harness import DISK_BYTES, blank_disk, lines_of
 import sotfs_image
 from sotfs_serial import (READ_0_2, READ_OK, bad_request, boot, db_line, exchange, mount_line, mrepros, no_pd_faulted, sotsh,
                           verify, wait_type_one)
@@ -250,17 +250,18 @@ def old_format_disk():
     digest = hashlib.sha256(open(OLD, 'rb').read()).hexdigest()
     q = boot(OLD)
     try:
-        # Se espera a que sotfs lo diga, no un tiempo fijo: con la máquina ocupada tarda más en llegar
-        # a mirar el disco. Después, un momento más, por si además lo montara.
+        # Se espera a que sotfs lo diga, no un tiempo fijo; y como al arrancar el renglón puede salir
+        # partido por el de otro proceso, se le pide que lo repita con el sistema quieto (`fs status`).
         why = 'NO MONTADO: el disco tiene el formato 1 de sotFS'
         try:
-            q.wait_serial(why, timeout=20, split_ok=True)      # el renglón puede salir partido por el de otro proceso
+            q.wait_serial('NO MONTADO', timeout=20, split_ok=True)
         except TimeoutError:
             pass
         time.sleep(1)
         said = lines_of(q.serial(), 'sotfs: ')
-        check('sotfs no lo monta y dice por que', (why in said or split_pattern(why).search(q.serial())) and 'montado (#' not in said,
-              said[-300:])
+        if why not in said:
+            said = lines_of(sotsh(q, 'fs status', 'sotfs: ', timeout=10), 'sotfs: ')
+        check('sotfs no lo monta y dice por que', why in said and 'montado (#' not in lines_of(q.serial(), 'sotfs: '), said[-300:])
         shown = sotsh(q, 'fs mrepro', 'sotfs: mrepro', timeout=3)
         check('no entrega nada de ese disco', mrepros(shown) == [], shown[-200:])
         check('la frontera funciona sin almacen', exchange(q, READ_0_2) == READ_OK and exchange(q, bad_request(0x6601)) == '')

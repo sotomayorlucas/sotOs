@@ -30,7 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
 import board
 import verify_forensic_bundle as bundle
-from qemu_harness import Qemu, lines_of
+from qemu_harness import SLOW, Qemu, lines_of
 from smoke_qemu import READ_0_2, exchange
 from verify_evidence import read_key
 
@@ -64,7 +64,7 @@ class Client:
     def response(self, timeout=8.0, head=False):
         """La próxima respuesta entera: (código, cabeceras en minúscula, cuerpo). None si la conexión
         se cerró o no llegó nada a tiempo. `head`: es la de un HEAD, que no trae cuerpo."""
-        deadline = time.time() + timeout
+        deadline = time.time() + timeout * SLOW     # en una máquina lenta la respuesta tarda más, no falta
         self.sock.settimeout(0.3)
         while True:
             end = self.pending.find(b'\r\n\r\n')
@@ -98,7 +98,7 @@ class Client:
 
     def closed(self, timeout=6.0):
         """True si el otro extremo cerró (o cortó) sin mandar nada más."""
-        deadline = time.time() + timeout
+        deadline = time.time() + timeout * SLOW     # en una máquina lenta la respuesta tarda más, no falta
         self.sock.settimeout(0.3)
         while time.time() < deadline:
             try:

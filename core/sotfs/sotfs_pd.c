@@ -554,36 +554,47 @@ static void store_start(void)
     (void)store_open(&store, blocks);       /* si falla, store.why dice por qué y se informa */
 }
 
+/* Los dos renglones con que sotfs dice, al arrancar, qué montó y qué base abrió. Se guardan tal como
+ * salieron: `fs status` los vuelve a sacar por el serie, iguales. Al arrancar escriben todos los
+ * procesos a la vez y un renglón largo sale partido por los de otros; pedido después, con el sistema
+ * quieto, sale entero. Es para quien lee el serie (las pruebas), y no cambia nada. */
+static char said_mount[256], said_store[320];
+
 static void announce_store(void)
 {
     sotdb_info_t info;
     char root[2 * SOTDB_HASH_LEN + 1];
     if (!store_readable()) {
-        sddf_dprintf("sotfs: sotDB %s\n", store_state_name());
+        sddf_sprintf(said_store, "sotfs: sotDB %s\n", store_state_name());
+        sddf_dprintf("%s", said_store);
         return;
     }
     store_info(&store, &info);
     hex(root, info.root, SOTDB_HASH_LEN);
-    sddf_dprintf("sotfs: sotDB %s%s: generacion %lu, %lu claves (%lu mrepro, %lu blobs), raiz %s\n", store_state_name(),
+    sddf_sprintf(said_store, "sotfs: sotDB %s%s: generacion %lu, %lu claves (%lu mrepro, %lu blobs), raiz %s\n", store_state_name(),
                  store.formatted ? ", zona en blanco formateada" : "", info.generation, info.keys,
                  store_mrepro_count(&store), store.blobs, root);
+    sddf_dprintf("%s", said_store);
 }
 
 static void announce_mount(void)
 {
     if (mount_announced || !attached) return;
     if (!log_started) {
-        sddf_dprintf("sotfs: %s\n", state_name());
+        sddf_sprintf(said_mount, "sotfs: %s\n", state_name());
+        sddf_dprintf("%s", said_mount);
         mount_announced = true;
     } else if (fs.state == SOTFS_ST_READY && store_started) {
-        sddf_dprintf("sotfs: montado (#%lu)%s: %lu registros de bitacora verificados con CRC64 (%lu eventos)%s\n",
+        sddf_sprintf(said_mount, "sotfs: montado (#%lu)%s: %lu registros de bitacora verificados con CRC64 (%lu eventos)%s\n",
                      fs.stats.mounts, fs.formatted ? ", disco en blanco formateado" : "", fs.stats.replayed,
                      fs.stats.by_type[SOTFS_T_EVENT],
                      fs.stats.torn_tail ? "; habia un resto sin verificar al final" : "");
+        sddf_dprintf("%s", said_mount);
         announce_store();
         mount_announced = true;
     } else if (fs.state == SOTFS_ST_UNUSABLE) {
-        sddf_dprintf("sotfs: %s\n", state_name());
+        sddf_sprintf(said_mount, "sotfs: %s\n", state_name());
+        sddf_dprintf("%s", said_mount);
         mount_announced = true;
     }
 }
@@ -746,6 +757,9 @@ static void say_store_status(void)
 
 static void say_status(void)
 {
+    /* Lo que se dijo al arrancar, otra vez y tal cual, por el serie (ver said_mount). */
+    if (said_mount[0]) sddf_dprintf("%s", said_mount);
+    if (said_store[0]) sddf_dprintf("%s", said_store);
     say("sotFS | ");
     say(state_name());
     if (!attached) {
