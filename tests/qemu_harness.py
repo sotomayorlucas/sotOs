@@ -139,8 +139,20 @@ class Qemu:
             if time.time() > deadline:
                 raise RuntimeError('qemu no abrió QMP')
             time.sleep(0.05)
-        self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.connect(self.qmp_path)
+        # El archivo del socket aparece cuando QEMU lo crea, un instante antes de que empiece a
+        # atenderlo: conectarse justo ahí da "rechazada". Se reintenta, mientras QEMU siga vivo.
+        while True:
+            self.sock = socket.socket(socket.AF_UNIX)
+            try:
+                self.sock.connect(self.qmp_path)
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                self.sock.close()
+                if self.proc.poll() is not None:
+                    raise RuntimeError('qemu murió: ' + self.proc.stderr.read().decode())
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.05)
         self.f = self.sock.makefile('rw')
         json.loads(self.f.readline())
         self.cmd('qmp_capabilities')

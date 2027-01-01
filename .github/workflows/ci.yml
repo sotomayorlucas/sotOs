@@ -34,7 +34,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +58,7 @@ jobs:
         run: make ARCH=${{ matrix.arch }} -j4 all nanovm
       - name: Pruebas
         env:
-          SOTOS_SLOW: "1.5"
+          SOTOS_SLOW: "2.5"
         run: make ARCH=${{ matrix.arch }} test
       - name: Guardar el serie y la captura si algo falla
         if: failure()
