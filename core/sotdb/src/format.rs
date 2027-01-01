@@ -168,3 +168,7 @@ pub fn is_zero_from(buf: &[u8], from: usize) -> bool {
         None => false,
     }
 }
+
+#[cfg(kani)]
+#[path = "../tests/kani/format.rs"]
+mod proofs;

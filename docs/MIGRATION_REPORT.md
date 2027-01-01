@@ -590,7 +590,8 @@ RISC-V.
   y reabre el mismo lugar, el cierre del slot todavía puede llegarle a la
   conexión nueva. Cerrarlo del todo pide un número de época en
   `sot/stream.h`, que es un contrato congelado; no se tocó. El VMM de
-  sotHyper habla el mismo contrato y no se revisó.
+  sotHyper habla el mismo contrato y no se revisó. *(Cerrado en v0.7, en los
+  dos: sección 7.10.)*
 - **Un cambio en `drivers/virtio_input/`**: la barrera antes del aviso al
   dispositivo era la instrucción `dmb sy`; ahora es la barrera completa del
   compilador (`__atomic_thread_fence`), que en AArch64 genera `dmb ish` y en
@@ -724,7 +725,7 @@ sección "Fuera de alcance"; ninguna es un stub que simule algo):
 | `io_uring` / `O_DIRECT` en el adaptador de host | pendiente, sin plan |
 | replicación | fuera del plan |
 | parser y optimizador de consultas | fuera del plan |
-| verificación acotada (Kani) del deserializado y de la partición | pendiente (v0.7) |
+| verificación acotada (Kani) del deserializado y de la partición | hecha en v0.7 (7.10) |
 | un `verify` que recorra la cadena de libres y no baje por cada clave | **nueva en v0.6** |
 
 Dos marcas de la fase 1 se cerraron y ya no están: enganchar la batería a
@@ -751,11 +752,75 @@ bloques", que se resolvió sin PD.
 - `clang-format` sigue sin correrse; el estilo de lo nuevo se revisó a mano
   contra `docs/CODE_STYLE.md`.
 
+### 7.10 v0.7.0: verificación acotada y endurecimiento de la frontera
+
+**Qué cambió.**
+
+| Antes (v0.6.0) | Ahora |
+|---|---|
+| nada de lo escrito a mano en la frontera pasaba por una herramienta de verificación | CBMC sobre `dnp3_link.c`, `sot/ring.h` y las cápsulas (592 casos, 25 defectos plantados) y Kani sobre el motor de sotDB (26 arneses, 16 defectos plantados). `make verify` y `make verify-mutants`, aparte de `make test` |
+| el encabezado de `sot/stream.h` tenía 8 bytes: un lugar, un tipo y un largo | 12: se le agregó al final la época de la conexión. La carrera de 7.8 está cerrada |
+| LucAs tenía una variante según si su par esperaba la confirmación de un cierre (`SLOT_PEER_WAITS_FOR_CLOSE`) | no hace falta: confirma siempre, y el gate descarta lo tardío por su época |
+| un slot hostil contra el gate se probaba solo en el host | además en QEMU, con un PD entero comprometido (`tests/hostile/`, `tests/hostile_slot_qemu.py`: 29 comprobaciones, 28 en RISC-V) |
+| `mercury status` | gana un contador, "de conexiones anteriores" |
+
+**Qué se escribió.** Todo es nuevo; no hay código migrado. `tests/cbmc/` (tres
+arneses y el programa que los corre), `core/sotdb/tests/kani/`,
+`tests/hostile/`, `third_party/verify.lock` y `fetch_verify.sh`. En el código
+que va al sistema cambiaron los cinco PDs que hablan `sot/stream.h`
+(`net_stack`, `mercury_gate`, `lucas`, `sothyper_vmm`, `mercury_shadow`), en
+pocas líneas cada uno. A `core/sotdb/src/` se le agregaron los enganches de
+los arneses, bajo `#[cfg(kani)]`, y un arreglo de unas quince líneas en
+`freelist.rs`: el defecto que encontró Kani.
+
+**El contrato congelado que se cambió.** `sot/stream.h` es el primero cuyo
+formato en uso cambia desde v0.1.1. Se agregó al final, sin mover nada, en los
+cinco PDs a la vez. No hubo otra forma: 7.8 explica por qué sin ese dato la
+carrera no tenía solución.
+
+**Terceros nuevos**, solo como herramientas (nada suyo se enlaza ni hace falta
+para construir), fijados por sha256 en `third_party/verify.lock`: CBMC 6.11.0
+(BSD-4-Clause) y Kani 0.69.0 (MIT o Apache-2.0), con el compilador de Rust que
+ese Kani pide. Pesan unos 900 MiB y se bajan aparte.
+
+**Decisiones que conviene conocer.**
+
+- *Los casos se reparten por largo.* Con el largo simbólico, la etapa de enlace
+  de DNP3 no entra en la memoria de una máquina de escritorio. Se la verifica
+  una vez por cada largo posible, que entre todos son todas las tramas. Por eso
+  son tantos casos y `make verify` tarda unos minutos.
+- *El CRC se verifica de verdad y la criptografía no.* El CRC es barato para la
+  herramienta; Ed25519 y SHA-256 se reemplazan por modelos que devuelven
+  cualquier cosa. Lo que se afirma de las cápsulas vale para todo resultado de
+  esas funciones, y de esas funciones no se afirma nada.
+- *Los arneses de Kani ven lo privado sin que el motor cambie.* Son módulos
+  hijos de cada fuente, que solo existen con `cfg(kani)`. El tamaño de página
+  no se achicó para que entraran: donde recorrer 4096 bytes no entra, se
+  reemplaza la función por una que permite lo mismo o más.
+- *El defecto que encontró Kani se arregló en el motor*, no en la suposición
+  del arnés. Pedir una página ahora también vuelca las liberadas cuando hace
+  falta (`make_room` en `freelist.rs`). Después se volvieron a correr la
+  batería del motor, sus defectos plantados y la batería larga.
+
+**Qué quedó a medias o sin hacer.**
+
+- **El reconocedor generado** (P-02) se verificó solo en `mcp1_envelope` y solo
+  en seguridad de memoria y en lo que `capsule_open.c` hace con él. Que acepte
+  exactamente el lenguaje de la gramática sigue siendo un problema abierto.
+- **Las invariantes del SDF** (P-12) siguen siendo un chequeo.
+- **El orden de la memoria** en los anillos no lo mira ninguna herramienta.
+- **`db.rs`, SHA-256, `ffi/` y `store.c`** no pasaron por ninguna herramienta.
+  La página interna completa de sotDB no entra en la memoria que se le dio a
+  Kani (2 GB), y un caso de `free` da un resultado vacío que no se cuenta: los
+  dos están anotados en `core/sotdb/README.md`.
+- No hay marcas `TODO(clementina)` nuevas. La de Kani en sotDB se cerró.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0 (las dos) el 2026-12-31. No hay hardware real ni otra versión de QEMU.
+  2026-12-30 y el 2026-12-31; y v0.6.0 y v0.7.0 (las dos) el 2026-12-31. No hay
+  hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan
   (`tests/README.md`).

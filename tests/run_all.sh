@@ -32,6 +32,7 @@ run() { echo; echo "### $1"; shift; "$@" || { fail=1; echo "### FALLA"; }; }
 run "invariantes del SDF" python3 tests/check_sdf.py
 run "enlaces de la documentacion" python3 tests/check_links.py
 run "LucAs atiende exactamente 17 llamadas y el andamio grafico ya no existe" python3 tests/check_lucas_syscalls.py
+run "el lector del serie que usan las pruebas del disco: lineas partidas por otros PDs" python3 tests/sotfs_serial.py
 run "anillos de un solo escritor (host)" $B/host/ring_test
 run "capsulas firmadas (host)" $B/host/capsule_test
 run "secuencia de capsulas en un slot (host)" $B/host/capsule_intake_test
@@ -59,6 +60,7 @@ if [ "${1:-}" != "--quick" ]; then
 fi
 run "escritorio unificado en QEMU, un solo arranque: slots LucAs, slot 1 nanoVM donde la placa lo tiene, Shadow Twin, cupos por puerto y ventanas" python3 tests/smoke_qemu.py
 run "persistencia en QEMU: los .mrepro de Shadow Twin en sotDB sobreviven a un reinicio con el mismo disco; fs snapshot y fs verify; watchdog del gemelo; bitacora dañada" python3 tests/persist_two_boots.py
+run "slot comprometido en QEMU: un PD hostil con las capacidades del slot 2 contra la frontera, el compositor y sotsh; los demas slots siguen" python3 tests/hostile_slot_qemu.py
 run "sotDB en QEMU: QEMU cortado en medio de una escritura, un bit cambiado, vuelta atras del superbloque, disco con el formato viejo y panico del motor" python3 tests/sotdb_faults_qemu.py
 echo
 [ $skipped = 0 ] || echo "OMITIDAS: $skipped (no cuentan como aprobadas)"

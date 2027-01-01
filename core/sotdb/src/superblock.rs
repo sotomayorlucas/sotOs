@@ -168,3 +168,7 @@ fn check_consistency(sb: &Superblock, page: &Page, slot: u64) -> Result<()> {
 pub fn is_data_page(page_no: u64, page_count: u64) -> bool {
     page_no >= FIRST_DATA_PAGE && page_no < page_count
 }
+
+#[cfg(kani)]
+#[path = "../tests/kani/superblock.rs"]
+mod proofs;

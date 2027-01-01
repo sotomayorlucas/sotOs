@@ -86,6 +86,12 @@ un lenguaje con extracción verificada. Comparar con EverParse y Vest.
 **Hecho cuando.** Hay una prueba mecanizada, para al menos un contrato, de que
 el reconocedor acepta una entrada si y solo si la especificación la acepta.
 
+**Lo que hay desde v0.7.** CBMC comprueba, para el contrato de las cápsulas
+(`mcp1_envelope`), que el reconocedor generado no lee fuera de su entrada y que
+lo que `capsule_open.c` hace con su cinta es correcto (`tests/cbmc/`). Es
+seguridad de memoria y uso, no equivalencia con la gramática. El arnés sirve de
+punto de partida para los demás contratos.
+
 **Lo que agregó v0.4: validación que no está en el contrato.** DNP3 mostró
 tres cosas que `comic` no puede decir, y hoy cada una está resuelta fuera del
 lenguaje:
@@ -414,7 +420,7 @@ artefactos; el "anclar en otro lado", no.
   página" en lugar de llamar al dispositivo? ¿Una caché de páginas sucias?
 - **Verificar el motor en vez de probarlo.** El deserializado, la regla de
   partición y la frontera con C son candidatos chicos para verificación
-  acotada (Kani, Miri); el argumento de atomicidad del commit, para un modelo.
+  acotada (Kani hizo una parte en v0.7; falta `db.rs`, y Miri no se corrió); el argumento de atomicidad del commit, para un modelo.
 - **Espacio.** La bitácora no se compacta ni rota, y la base no se achica:
   cuando una zona se llena, deja de guardar lo suyo. Y si un registro del
   medio de la bitácora se daña, lo posterior no se lee.

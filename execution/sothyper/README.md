@@ -291,6 +291,11 @@ y que el gate no tiene observadores a quienes avisar (N8).
   corriendo) y verifica cada vez que el invitado vuelve a servir desde su
   estado inicial, que la secuencia de cápsulas sigue en fase y que el gate no
   queda con lugares de su cupo ocupados.
+  La prueba espera, sin tocar la red, a leer en la consola el login de *ese*
+  arranque. Hasta v0.7 esperaba a que la consola callara 6 segundos, y con la
+  máquina ocupada eso pasa en el medio de un arranque: entonces fallaba por lo
+  que dice el punto que sigue. Con la espera corregida, y el procesador ocupado
+  a propósito, anduvieron 5 reinicios de 5.
 - **Reinicio con conexiones entrando: no es confiable.** Lo anterior vale si
   mientras el invitado arranca nadie le abre conexiones. Si se lo reinicia
   inmediatamente después de haberlo usado y, además, llegan intentos de

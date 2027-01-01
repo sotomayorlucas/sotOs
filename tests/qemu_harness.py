@@ -29,7 +29,7 @@ SHIFTED = {'_': 'minus', '+': 'equal', '>': 'dot', '<': 'comma', '?': 'slash', '
 # Con qué empieza una línea del serie de depuración: el nombre de un PD que escribe ahí, el
 # monitor de Microkit, o un aviso del kernel de depuración.
 SERIAL_LINE_STARTS = ('mercury_gate: ', 'mercury_shadow: ', 'net_stack: ', 'compositor: ', 'virtio_input: ', 'sotfs: ',
-                      'lucas: ', 'sothyper: ', 'MON|', '\x1b[0m\x1b[1m<<')
+                      'lucas: ', 'sothyper: ', 'sothyper_vmm_0|', 'MON|', '\x1b[0m\x1b[1m<<')
 
 
 def lines_of(serial, prefix):
@@ -55,6 +55,16 @@ def lines_of(serial, prefix):
         rest = next((r for r in rows[i + 1:i + 6] if not r.startswith(SERIAL_LINE_STARTS)), '')
         out.append(row[:cut] + rest)
     return '\n'.join(out)
+
+
+def split_pattern(text):
+    """Una expresión que encuentra `text` aunque otros PDs lo hayan partido en dos.
+
+    Lo ajeno que queda en el medio son hasta 300 caracteres cualesquiera; o, si varios PDs se
+    interrumpieron entre sí, hasta 1500, pero entonces lo que falta de `text` tiene que empezar
+    un renglón, que es donde sigue quien fue interrumpido."""
+    gaps = (r'[\s\S]{0,300}?', r'[\s\S]{0,1500}?\n')
+    return re.compile('|'.join(re.escape(text[:k]) + gap + re.escape(text[k:]) for gap in gaps for k in range(1, len(text))))
 
 
 def free_port():
@@ -140,12 +150,9 @@ class Qemu:
 
         El serie lo comparten todos los PDs y cada uno escribe de a un carácter: si a uno se
         le acaba el presupuesto a mitad de una línea, la de otro queda intercalada. Con
-        `split_ok` se acepta el texto partido en dos por hasta 300 caracteres ajenos. Es para
-        esperar que un PD haya arrancado, no para afirmar nada sobre lo que dijo."""
-        pattern = None
-        if split_ok:
-            pattern = re.compile('|'.join(re.escape(text[:k]) + r'[\s\S]{0,300}?' + re.escape(text[k:])
-                                          for k in range(1, len(text))))
+        `split_ok` se acepta el texto partido en dos (split_pattern). Es para esperar que un PD
+        haya arrancado, no para afirmar nada sobre lo que dijo."""
+        pattern = split_pattern(text) if split_ok else None
         deadline = time.time() + timeout
         while time.time() < deadline:
             s = self.serial()

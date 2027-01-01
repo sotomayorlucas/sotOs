@@ -1,0 +1,291 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Verificación acotada con CBMC de los tres puntos en C de la frontera.
+
+  dnp3      mercury/dnp3/dnp3_link.c, la etapa de enlace escrita a mano
+  ring      core/ipc_contracts/include/sot/ring.h, el anillo de un solo escritor
+  capsule   mercury/capsules/capsule_open.c y capsule_seal.c, con el reconocedor generado de MCP1
+
+Qué se comprueba y con qué cotas está en el encabezado de cada arnés (*_harness.c). Este
+programa los reparte en casos independientes, los corre a la vez y junta los resultados.
+
+Qué es y qué no es. CBMC recorre TODAS las entradas dentro de las cotas: no es un muestreo,
+como una prueba, ni una prueba formal para cualquier tamaño. Mira el fuente C con su propio
+modelo de la máquina (LP64, little-endian, como los dos destinos): no dice nada del
+compilador, del binario ni del orden de la memoria.
+
+Un caso que se queda sin tiempo o sin memoria es NO CONCLUYENTE: se informa y hace fallar la
+corrida. Nunca cuenta como aprobado.
+
+`--mutants` planta defectos en una COPIA de los fuentes y exige que el arnés los encuentre: es
+lo que dice que las aserciones se alcanzan y que las suposiciones no las vacían.
+
+uso: tests/cbmc/run.py [--mutants] [--jobs N] [FAMILIA ...]
+sale con 0 si todo cierra, 1 si algo falla o no concluye, 77 si CBMC no está en _cache.
+"""
+import argparse
+import os
+import re
+import resource
+import shutil
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CBMC = ROOT / 'third_party/_cache/cbmc-6.11.0/usr/bin/cbmc'
+BUILD = ROOT / os.environ.get('SOTOS_BUILD', 'build')
+OUT = BUILD / 'verify' / 'cbmc'
+HARNESS = 'tests/cbmc/%s_harness.c'
+
+TIME_LIMIT = 120                # segundos por caso; los más largos tardan menos de 20
+MEMORY_LIMIT = 2 * 1024 ** 3    # bytes de espacio de direcciones por caso
+MEMORY_PER_JOB = 300 * 1024 ** 2    # lo que se reserva por caso al decidir cuántos van a la vez (el mayor usa 230 MiB)
+
+CHECKS = ['--no-standard-checks', '--bounds-check', '--pointer-check', '--pointer-overflow-check',
+          '--signed-overflow-check', '--undefined-shift-check', '--div-by-zero-check', '--unwinding-assertions']
+
+
+class Case:
+    def __init__(self, family, name, defines, unwind, options=()):
+        self.family, self.name, self.defines, self.unwind, self.options = family, name, defines, unwind, list(options)
+
+
+# Por familia: los fuentes que se verifican, dónde buscan sus cabeceras y opciones propias.
+SOURCES = {
+    # Acá ninguna cuenta sin signo tiene que dar la vuelta: se comprueba también.
+    'dnp3': (['mercury/dnp3/dnp3_link.c'], ['mercury/dnp3'],
+             ['--unsigned-overflow-check', '--slice-formula', '--sat-solver', 'cadical', '--max-field-sensitivity-array-size', '300']),
+    # Los índices de un anillo dan la vuelta a 2^32 a propósito: esa opción no va.
+    'ring': ([], ['core/ipc_contracts/include'],
+             ['--slice-formula', '--max-field-sensitivity-array-size', '128']),
+    'capsule': (['mercury/capsules/capsule_open.c', 'mercury/capsules/capsule_seal.c'], ['mercury/capsules', '@gen'],
+                ['--paths', 'lifo']),
+}
+FAMILIES = {
+    'dnp3': 'DNP3, etapa de enlace: memoria, tamanos, y desarmar y rearmar da la misma trama',
+    'ring': 'sot/ring.h: el otro extremo es hostil; memoria, cotas, quien escribe que, y FIFO',
+    'capsule': 'capsulas MCP1: memoria, que se exige para aceptar, y que un rechazo no cambia nada',
+}
+DNP3_USER_MAX = 250
+CAPSULE_PAYLOAD_MAX = 292
+RING_CAPS = (1, 4, 8, 16, 23, 32)       # bytes de datos: potencias de 2, y una que no lo es
+FIFO_CAPS = (1, 4, 8, 16, 23)           # dos registros simbólicos en 32 bytes ya no entran en el tiempo
+
+
+def dnp3_user(n):
+    return Case('dnp3', 'user_len=%d' % n, ['HARNESS_USER_LEN', 'USER_LEN=%d' % n], 20)
+
+
+def ring_op(side, op, cap):
+    return Case('ring', '%s %s cap=%d' % (side.lower(), op.lower(), cap),
+                ['HARNESS_' + side, 'OP_' + op, 'CAP=%du' % cap], max(cap + 9, 34))
+
+
+def ring_fifo(cap):
+    return Case('ring', 'fifo cap=%d' % cap, ['HARNESS_FIFO', 'CAP=%du' % cap], max(cap + 9, 34))
+
+
+def capsule_seal(n):
+    return Case('capsule', 'seal len=%d' % n, ['HARNESS_SEAL', 'LEN=%d' % n], 66)
+
+
+CAPSULE_OPEN = Case('capsule', 'open', ['HARNESS_OPEN'], 34)
+DNP3_REFUSE = Case('dnp3', 'refuse', ['HARNESS_REFUSE'], 1)
+DNP3_FRAME_SIZE = Case('dnp3', 'frame_size', ['HARNESS_FRAME_SIZE'], 1)
+RING_CAPACITY = Case('ring', 'capacity', ['HARNESS_CAPACITY'], 33)
+RING_DUPLEX = Case('ring', 'duplex', ['HARNESS_DUPLEX'], 33)
+
+
+def all_cases():
+    # Los más largos primero: así el final de la corrida no espera a uno solo.
+    cases = [dnp3_user(n) for n in range(DNP3_USER_MAX, -1, -1)] + [DNP3_REFUSE, DNP3_FRAME_SIZE]
+    cases += [ring_fifo(cap) for cap in reversed(FIFO_CAPS)] + [RING_CAPACITY, RING_DUPLEX]
+    cases += [ring_op('CONSUMER', op, cap) for op in ('READ', 'PEEK', 'REC') for cap in RING_CAPS]
+    cases += [ring_op('PRODUCER', op, cap) for op in ('WRITE', 'REC') for cap in RING_CAPS]
+    cases += [CAPSULE_OPEN] + [capsule_seal(n) for n in range(CAPSULE_PAYLOAD_MAX + 8, -1, -1)]
+    return cases
+
+
+# (archivo, texto, reemplazo, casos que lo tienen que encontrar, qué defecto es)
+RING_H = 'core/ipc_contracts/include/sot/ring.h'
+LINK_C, OPEN_C, SEAL_C = 'mercury/dnp3/dnp3_link.c', 'mercury/capsules/capsule_open.c', 'mercury/capsules/capsule_seal.c'
+MUTANTS = [
+    (LINK_C, 'return n >= total ? (int)total : 0;', 'return n + 1 >= total ? (int)total : 0;', [DNP3_FRAME_SIZE],
+     'da por completa una trama a la que le falta un byte'),
+    (LINK_C, 'if (len != dnp3_wire_size(user_len))', 'if (len < dnp3_wire_size(user_len))', [DNP3_REFUSE],
+     'acepta una trama con bytes de mas'),
+    (LINK_C, 'if (1 + DNP3_LINK_HEADER + user_len > cap)', 'if (DNP3_LINK_HEADER + user_len > cap)', [DNP3_REFUSE],
+     'olvida el byte objects_len al medir el buffer'),
+    (LINK_C, 'if (total > cap) return 0;', '', [DNP3_REFUSE], 'arma una trama sin mirar si entra'),
+    (LINK_C, '*record_len = 0;', '', [DNP3_REFUSE], 'un rechazo deja un largo viejo'),
+    (LINK_C, 'in += take + DNP3_CRC;', 'in += take;', [dnp3_user(17)], 'no saltea el CRC entre bloques'),
+    (LINK_C, 'at[1] = (uint8_t)(crc >> 8);', 'at[1] = (uint8_t)(crc >> 7);', [dnp3_user(1)], 'arma mal el byte alto del CRC'),
+    (LINK_C, 'if (!crc_matches(frame + in, take))', 'if (!crc_matches(frame + in, take + 1))', [dnp3_user(16)],
+     'lee un byte mas alla del ultimo bloque'),
+    (RING_H, '(p << 1) <= v', 'p <= v', [RING_CAPACITY], 'deduce una capacidad mayor que la region'),
+    (RING_H, 'return used > r->cap ? r->cap + 1 : used;', 'return used;', [ring_op('CONSUMER', 'READ', 16)],
+     'no detecta un indice imposible'),
+    (RING_H, 'if (len > SOT_REC_MAX || len > max) {', 'if (len > SOT_REC_MAX) {', [ring_op('CONSUMER', 'REC', 16)],
+     'copia un registro mas largo que el buffer de quien lo pide'),
+    (RING_H, 'sot_ring_skip(r, 4 + len);', 'sot_ring_skip(r, len);', [ring_op('CONSUMER', 'REC', 16)],
+     'no consume el encabezado del registro'),
+    (RING_H, 'len > used - off) return 0;', 'len > used) return 0;', [ring_op('CONSUMER', 'PEEK', 16)],
+     'espia mas alla de lo pendiente'),
+    (RING_H, '    if (used > max) {\n        used = max;\n    }\n', '    if (used > max) {\n        used = max;\n    }\n    if (sot_ring_used(r) > used) used = sot_ring_used(r);\n',
+     [ring_op('CONSUMER', 'READ', 16)], 'vuelve a leer el indice ajeno despues de haberlo acotado'),
+    (RING_H, 'len + 4 > sot_ring_space(r)', 'len > sot_ring_space(r)', [ring_op('PRODUCER', 'REC', 16)],
+     'olvida el encabezado al medir el lugar'),
+    (RING_H, 'r->data[(at + i) & (r->cap - 1)] = p[i];', 'r->data[(at + i) & r->cap] = p[i];', [ring_op('PRODUCER', 'WRITE', 16)],
+     'enmascara mal la posicion'),
+    (RING_H, 'atomic_store_explicit(&r->h->tail, tail + 4 + len, memory_order_release);',
+     'atomic_store_explicit(&r->h->tail, tail + len, memory_order_release);', [ring_fifo(16)], 'publica menos de lo que escribio'),
+    (RING_H, 'void *b_to_a = (uint8_t *)base + data_bytes + SOT_RING_ACK_BYTES;', 'void *b_to_a = (uint8_t *)base + data_bytes;',
+     [RING_DUPLEX], 'el segundo anillo pisa la pagina del primero'),
+    (OPEN_C, 'if (inlen > MC_CAPSULE_MAX) return MC_CAP_E_SIZE;', '', [CAPSULE_OPEN], 'acepta una capsula mas larga que la cota'),
+    (OPEN_C, 'in, signature->off, in + signature->off', 'in, dst->off, in + signature->off', [CAPSULE_OPEN],
+     'verifica la firma sobre una parte del encabezado'),
+    (OPEN_C, 'if (mc_ct_diff(in + src->off, rx->peer_id, 32)) return MC_CAP_E_DST;', '', [CAPSULE_OPEN], 'no mira de quien viene'),
+    (OPEN_C, 'if (seq->val != rx->seq) return', 'if (seq->val != rx->seq++) return', [CAPSULE_OPEN],
+     'una capsula rechazada gasta un numero de secuencia'),
+    (OPEN_C, 'if (mc_ct_diff(digest, in + payload_hash->off, 32)) return MC_CAP_E_HASH;', '', [CAPSULE_OPEN], 'no compara el hash'),
+    (SEAL_C, 'cap < MC_CAPSULE_HDR + len', 'cap < len', [capsule_seal(12)], 'sella en un buffer donde no entra el encabezado'),
+    ('@gen/mcp1_envelope.h', 'if (w > c->end - c->pos) return COMIC_E_TRUNC;', '', [CAPSULE_OPEN],
+     'el reconocedor generado lee un entero sin comprobar que este entero'),
+]
+
+
+def place(path):
+    """Una ruta de las tablas de arriba, en el árbol. `@gen` es donde el build deja lo generado."""
+    return BUILD / 'gen' / path[len('@gen/'):] if path.startswith('@gen') else ROOT / path
+
+
+def command(case, overlay=None):
+    """La línea de cbmc de un caso. `overlay`: (ruta original, directorio con su copia cambiada)."""
+    sources, includes, options = SOURCES[case.family]
+    line = [str(CBMC)] + ['-D' + d for d in case.defines] + ['--unwind', str(case.unwind)] + CHECKS + options + case.options
+    changed, copy = overlay or (None, None)
+    if copy:
+        line.append('-I' + str(copy))
+    line += ['-I' + str(BUILD / 'gen' if i == '@gen' else ROOT / i) for i in includes]
+    line.append(str(ROOT / (HARNESS % case.family)))
+    return line + [str(copy / Path(s).name if s == changed else ROOT / s) for s in sources]
+
+
+def limits():
+    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_LIMIT, MEMORY_LIMIT))
+
+
+def verdict(case, tag, overlay=None):
+    """Corre un caso: ('ok' | 'falla' | 'no concluye', propiedades, segundos, MiB, lo que falló)."""
+    log = OUT / ('%s.log' % re.sub(r'[^\w=.-]+', '_', '%s_%s' % (case.family, tag)))
+    start = time.time()
+    with open(log, 'w') as f:
+        proc = subprocess.Popen(command(case, overlay), stdout=f, stderr=subprocess.STDOUT, cwd=OUT, preexec_fn=limits)
+        timed_out = False
+        while True:
+            pid, status, usage = os.wait4(proc.pid, os.WNOHANG)
+            if pid:
+                break
+            if time.time() - start > TIME_LIMIT:
+                proc.kill()
+                timed_out = True
+                _, status, usage = os.wait4(proc.pid, 0)
+                break
+            time.sleep(0.02)
+        proc.returncode = os.waitstatus_to_exitcode(status)
+    text = log.read_text(errors='replace')
+    counted = re.search(r'\*\* (\d+) of (\d+) failed', text)
+    failed = re.findall(r'^\[(\S+)\] (?:line \d+ )?(.*): FAILURE$', text, re.M)
+    if proc.returncode == 0 and 'VERIFICATION SUCCESSFUL' in text and counted and counted.group(1) == '0':
+        result = 'ok'
+    elif proc.returncode == 10 and failed:
+        result = 'falla'
+    else:
+        result = 'no concluye'
+        failed = [('', 'vencio a los %d s' % TIME_LIMIT if timed_out else 'cbmc salio con %s: %s' % (proc.returncode, log))]
+    return result, int(counted.group(2)) if counted else 0, time.time() - start, usage.ru_maxrss // 1024, failed
+
+
+def default_jobs():
+    """Cuántos casos a la vez: los que entran en la memoria libre, sin tomar todos los procesadores."""
+    available = int(re.search(r'MemAvailable:\s+(\d+)', Path('/proc/meminfo').read_text()).group(1)) * 1024
+    return max(1, min((os.cpu_count() or 2) * 2 // 3, available // 2 // MEMORY_PER_JOB))
+
+
+def run_cases(cases, jobs):
+    failed = False
+    with ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(lambda c: (c, verdict(c, c.name)), cases))
+    for family in dict.fromkeys(c.family for c in cases):
+        mine = [(c, v) for c, v in results if c.family == family]
+        bad = [(c, v) for c, v in mine if v[0] != 'ok']
+        failed = failed or bool(bad)
+        print('  %s %s: %d casos, %d propiedades; el mas largo %.0f s y %d MiB' % (
+            'ok   ' if not bad else 'FALLA', FAMILIES[family], len(mine), sum(v[1] for _, v in mine),
+            max(v[2] for _, v in mine), max(v[3] for _, v in mine)))
+        for case, v in bad[:12]:
+            print('        %s [%s] %s' % (v[0].upper(), case.name, '; '.join(sorted({d for _, d in v[4]})[:3])))
+    return failed
+
+
+def plant(index, mutant):
+    path, old, new, _, _ = mutant
+    text = place(path).read_text()
+    if old not in text:
+        raise SystemExit('el defecto %d ya no se puede plantar: no esta %r en %s' % (index, old, path))
+    copy = OUT / 'mutants' / str(index)
+    # Una cabecera se busca por -I: la copia conserva la parte de la ruta con que se la incluye.
+    target = copy / ('sot/ring.h' if path == RING_H else Path(path).name)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(text.replace(old, new, 1))
+    return path, copy
+
+
+def run_mutants(families, jobs):
+    shutil.rmtree(OUT / 'mutants', ignore_errors=True)
+    todo = [(i, m) for i, m in enumerate(MUTANTS, 1) if m[3][0].family in families]
+    planted = {i: plant(i, m) for i, m in todo}
+    with ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(lambda im: [verdict(c, 'mutant%d' % im[0], planted[im[0]]) for c in im[1][3]], todo))
+    missed = 0
+    for (i, m), verdicts in zip(todo, results):
+        found = [d for v in verdicts if v[0] == 'falla' for _, d in v[4]]
+        missed += not found
+        print('  %s defecto %2d, %s: %s%s' % ('ok   ' if found else 'FALLA', i, Path(m[0]).name, m[4],
+                                             ' -> ' + found[0] if found else ' -> NO SE DETECTA (%s)' % verdicts[0][0]))
+    print('  defectos plantados detectados: %d de %d' % (len(todo) - missed, len(todo)))
+    return missed > 0
+
+
+def main():
+    sys.stdout.reconfigure(line_buffering=True)
+    parser = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    parser.add_argument('--mutants', action='store_true')
+    parser.add_argument('--jobs', type=int, default=0)
+    parser.add_argument('families', nargs='*', metavar='FAMILIA')
+    args = parser.parse_args()
+    if not set(args.families) <= set(FAMILIES):
+        parser.error('las familias son: ' + ', '.join(FAMILIES))
+    if not CBMC.exists():
+        print('CBMC no esta en third_party/_cache: correr third_party/fetch_verify.sh')
+        return 77
+    if not (BUILD / 'gen/mcp1_envelope.h').exists():
+        print('falta %s/gen/mcp1_envelope.h, que genera el build: correr make' % BUILD)
+        return 1
+    OUT.mkdir(parents=True, exist_ok=True)
+    families = args.families or list(FAMILIES)
+    jobs = args.jobs or default_jobs()
+    start = time.time()
+    print('CBMC %s, %d casos a la vez%s' % (
+        subprocess.run([str(CBMC), '--version'], capture_output=True, text=True).stdout.split()[0], jobs,
+        ', defectos plantados' if args.mutants else ''))
+    failed = run_mutants(families, jobs) if args.mutants else run_cases([c for c in all_cases() if c.family in families], jobs)
+    print('  %.0f s' % (time.time() - start))
+    return 1 if failed else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

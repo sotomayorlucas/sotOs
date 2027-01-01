@@ -106,6 +106,11 @@ MUTANTS = [
      "freelist.rs",
      "        self.work.fl_consumed = self.work.fl_consumed.checked_add(1).ok_or(CORRUPT_STRUCTURE)?;\n",
      ""),
+    ("pedir_no_vuelca",
+     "pedir una página no vuelca las liberadas (el defecto que había hasta v0.6)",
+     "freelist.rs",
+     "        self.make_room::<H>()?;\n        self.next_page::<H>()",
+     "        self.next_page::<H>()"),
 ]
 
 

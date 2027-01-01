@@ -20,6 +20,12 @@ enlazan sin `libgcc`, sin `newlib` y sin `libstdc++` en las dos arquitecturas.
 El toolchain de Rust es uno, con un target por arquitectura
 (`aarch64-unknown-none`, `riscv64gc-unknown-none-elf`).
 
+Las **herramientas de verificación acotada** van aparte (v0.7): CBMC 6.11.0 y
+Kani 0.69.0, con el compilador de Rust que ese Kani pide, están fijadas en
+`verify.lock` y las baja `fetch_verify.sh`, a pedido. No hacen falta para
+construir ni para `make test`, no se instala nada en el sistema y no cambian
+el compilador con que se arma la imagen. Las usa `make verify`.
+
 Dos de las dependencias no son infraestructura sino el **código legado que el
 sistema confina**: libmodbus 3.1.10 (el servidor Modbus de los slots 0 y 1) y
 opendnp3 2.0.1 (la estación remota DNP3 del slot 2). Valen las mismas reglas:

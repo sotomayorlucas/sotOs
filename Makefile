@@ -3,6 +3,7 @@
 #   make            imagen build/loader.img
 #   make run        QEMU con gráficos (ventana)
 #   make test       pruebas de host + smoke en QEMU
+#   make verify     verificación acotada con CBMC y Kani (antes: third_party/fetch_verify.sh)
 #
 #   make ARCH=riscv64 [run|test]   lo mismo para rv64gc (QEMU `virt` RISC-V), en build/riscv64/
 #
@@ -370,8 +371,8 @@ $(B)/lucas_slot.elf: $(O)/execution/lucas/lucas.o $(O)/execution/lucas/guest_ima
                      $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 # El gemelo es el mismo servidor de ABI con otra identidad de cápsulas y menos memoria. Lo que
-# tienen en común los gemelos es su par: mercury_shadow, que espera que le confirmen cada cierre.
-LUCAS_TWIN := -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"' -DSLOT_PEER_WAITS_FOR_CLOSE=true
+# tienen en común los gemelos es su par: mercury_shadow.
+LUCAS_TWIN := -DSLOT_PEER_NAME='"sotos/pd/mercury_shadow"'
 $(O)/execution/lucas/lucas_twin.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_TWIN) -DSLOT_NODE_NAME='"sotos/twin/0"' \
@@ -424,6 +425,16 @@ $(B)/loader.img: $(ELFS) $(SDF)
 $(B)/probe/loader.img: $(ELFS) $(B)/probe/sotfs.elf $(SDF)
 	$(SDK)/bin/microkit $(SDF) --search-path $(B)/probe $(B) --board $(BOARD) --config $(CONFIG) \
 	    -o $@ -r $(B)/probe/report.txt
+
+# La imagen de prueba del slot comprometido: el mismo SDF y los mismos binarios, con un PD hostil
+# (tests/hostile/hostile_slot.c) en el lugar de lucas_slot_2. La usa tests/hostile_slot_qemu.py.
+$(O)/tests/hostile/%.o: CFLAGS += -Imercury/capsules -Imercury/dnp3
+$(B)/hostile/lucas_slot2.elf: $(O)/tests/hostile/hostile_slot.o $(O)/mercury/dnp3/dnp3_link.o $(UI_OBJ) $(B)/libsddf_util_debug.a
+	@mkdir -p $(dir $@)
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(B)/hostile/loader.img: $(ELFS) $(B)/hostile/lucas_slot2.elf $(SDF)
+	$(SDK)/bin/microkit $(SDF) --search-path $(B)/hostile $(B) --board $(BOARD) --config $(CONFIG) \
+	    -o $@ -r $(B)/hostile/report.txt
 
 # ---- sotHyper: el VMM del slot 1 (escritorio) y el perfil sin escritorio (make nanovm) ----
 # Un slot nanoVM detrás de Mercury. Reusa del escritorio los ELF de red, el reloj,
@@ -628,7 +639,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
@@ -638,12 +649,23 @@ test: all nanovm host-tests
 test-quick: all host-tests
 	$(RUN_TESTS) --quick
 
+# Verificación acotada (v0.7): CBMC sobre el C de la frontera y Kani sobre el motor de sotDB. No es
+# parte de `make test`: pide herramientas que se bajan aparte (third_party/fetch_verify.sh, unos
+# 900 MiB). Mira los fuentes, que son los mismos para todas las arquitecturas.
+verify: $(CONTRACT_H)
+	SOTOS_BUILD=$(B) python3 tests/cbmc/run.py
+	$(MAKE) --no-print-directory -C core/sotdb kani
+# Defectos plantados: cada uno tiene que ser encontrado por el arnés que le toca.
+verify-mutants: $(CONTRACT_H)
+	SOTOS_BUILD=$(B) python3 tests/cbmc/run.py --mutants
+	$(MAKE) --no-print-directory -C core/sotdb kani-mutants
+
 clean:
 	rm -rf $(B)
 
 # Una receta que falla no deja su salida a medio hacer con fecha nueva.
 .DELETE_ON_ERROR:
 
-.PHONY: all run clean nanovm run-nanovm test test-quick host-tests
+.PHONY: all run clean nanovm run-nanovm test test-quick host-tests verify verify-mutants
 # Las dependencias de este build, sin las de los builds de otras arquitecturas que viven adentro.
 -include $(shell find $(B) -name '*.d' $(if $(filter build,$(B)),$(foreach a,$(ARCHS),-not -path 'build/$(a)/*')) 2>/dev/null)

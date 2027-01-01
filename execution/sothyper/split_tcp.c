@@ -21,6 +21,7 @@ typedef enum { BRIDGE_FREE, BRIDGE_CONNECTING, BRIDGE_UP } bridge_state_t;
 
 typedef struct bridge_conn {
     bridge_state_t state;
+    uint32_t epoch;             /* la que le puso el gate al abrirla; se le repite en cada registro (sot/stream.h) */
     struct tcp_pcb *pcb;
     uint8_t outbox[OUTBOX_BYTES];
     uint32_t outbox_len;
@@ -36,10 +37,10 @@ static split_tcp_stats_t stats;
 /* Hacia mercury_gate                                                  */
 /* ------------------------------------------------------------------ */
 
-static bool to_gate(uint8_t type, uint16_t conn, const void *data, uint32_t len)
+static bool to_gate(uint8_t type, const bridge_conn_t *c, const void *data, uint32_t len)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    sot_stream_hdr_t header = { .type = type, .conn = conn, .len = len };
+    sot_stream_hdr_t header = { .type = type, .conn = (uint16_t)(c - conns), .len = len, .epoch = c->epoch };
     memcpy(rec, &header, sizeof header);
     if (len) {
         memcpy(rec + sizeof header, data, len);
@@ -47,11 +48,6 @@ static bool to_gate(uint8_t type, uint16_t conn, const void *data, uint32_t len)
     if (!sot_ring_put_rec(&gate.tx, rec, (uint32_t)sizeof header + len)) return false;
     gate_dirty = true;
     return true;
-}
-
-static uint16_t conn_id(const bridge_conn_t *c)
-{
-    return (uint16_t)(c - conns);
 }
 
 /* Espacio que ocupa en el anillo reenviar `bytes` partidos en registros. */
@@ -131,7 +127,7 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
     (void)err;
     bridge_conn_t *c = arg;
     if (!p) {                                   /* el invitado cerró */
-        to_gate(SOT_STREAM_CLOSE, conn_id(c), NULL, 0);
+        to_gate(SOT_STREAM_CLOSE, c, NULL, 0);
         return conn_release(c, false) ? ERR_ABRT : ERR_OK;
     }
     if (ring_bytes_for(p->tot_len) > sot_ring_space(&gate.tx)) return ERR_MEM;
@@ -142,7 +138,7 @@ static err_t on_recv(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
             if (n > SOT_STREAM_CHUNK) {
                 n = SOT_STREAM_CHUNK;
             }
-            to_gate(SOT_STREAM_DATA, conn_id(c), data + off, n);
+            to_gate(SOT_STREAM_DATA, c, data + off, n);
         }
     }
     stats.bytes_from_guest += p->tot_len;
@@ -160,23 +156,24 @@ static void on_error(void *arg, err_t err)
     c->pcb = NULL;
     conn_release(c, false);
     stats.tcp_failed++;
-    to_gate(SOT_STREAM_CLOSE, conn_id(c), NULL, 0);
+    to_gate(SOT_STREAM_CLOSE, c, NULL, 0);
 }
 
 /* ------------------------------------------------------------------ */
 /* Registros que llegan de mercury_gate                                */
 /* ------------------------------------------------------------------ */
 
-static void refuse(bridge_conn_t *c)
+static void refuse(const bridge_conn_t *c)
 {
-    to_gate(SOT_STREAM_CLOSE, conn_id(c), NULL, 0);
+    to_gate(SOT_STREAM_CLOSE, c, NULL, 0);
 }
 
-static void on_open(bridge_conn_t *c, bool guest_running)
+static void on_open(bridge_conn_t *c, uint32_t epoch, bool guest_running)
 {
     if (c->state != BRIDGE_FREE) {
         conn_release(c, true);                  /* el gate reusó el índice: la anterior ya no existe */
     }
+    c->epoch = epoch;
     if (!guest_running) {
         stats.refused_not_running++;
         refuse(c);
@@ -209,12 +206,12 @@ static void on_open(bridge_conn_t *c, bool guest_running)
 /* Una cápsula para `c`: solo si verifica, su contenido queda en camino al
  * invitado. La que no verifica se descarta y se cuenta.
  *
- * Se verifica SIEMPRE, antes de mirar si la conexión todavía existe: la
+ * Se verifica SIEMPRE, exista o no todavía su conexión (`current`): la
  * secuencia de las cápsulas es del enlace, no de la conexión. Si una cápsula
  * que llega tarde (el invitado ya cerró, o el slot estaba detenido) se
  * descartara sin abrirla, este extremo quedaría un número atrás del gate y
  * rechazaría todas las siguientes. */
-static void on_capsule(bridge_conn_t *c, const uint8_t *capsule, uint32_t len)
+static void on_capsule(bridge_conn_t *c, bool current, const uint8_t *capsule, uint32_t len)
 {
     const uint8_t *payload;
     size_t payload_len;
@@ -224,7 +221,7 @@ static void on_capsule(bridge_conn_t *c, const uint8_t *capsule, uint32_t len)
         stats.last_capsule_error = rc;
         return;
     }
-    if (c->state == BRIDGE_FREE) {
+    if (!current) {
         stats.capsules_orphan++;
         return;
     }
@@ -250,11 +247,12 @@ void split_tcp_from_gate(bool guest_running)
         memcpy(&header, rec, sizeof header);
         if (header.conn >= SOT_STREAM_MAX_CONNS || header.len > (uint32_t)n - sizeof header) continue;
         bridge_conn_t *c = &conns[header.conn];
+        bool current = c->state != BRIDGE_FREE && header.epoch == c->epoch;
         if (header.type == SOT_STREAM_OPEN) {
-            on_open(c, guest_running);
+            on_open(c, header.epoch, guest_running);
         } else if (header.type == SOT_STREAM_DATA) {
-            on_capsule(c, rec + sizeof header, header.len);
-        } else if (header.type == SOT_STREAM_CLOSE && c->state != BRIDGE_FREE) {
+            on_capsule(c, current, rec + sizeof header, header.len);
+        } else if (header.type == SOT_STREAM_CLOSE && current) {
             conn_release(c, false);
         }
     }
@@ -277,7 +275,7 @@ void split_tcp_abort_all(void)
 {
     for (unsigned i = 0; i < SOT_STREAM_MAX_CONNS; i++) {
         if (conns[i].state == BRIDGE_FREE) continue;
-        to_gate(SOT_STREAM_CLOSE, (uint16_t)i, NULL, 0);
+        to_gate(SOT_STREAM_CLOSE, &conns[i], NULL, 0);
         conn_release(&conns[i], true);
     }
 }

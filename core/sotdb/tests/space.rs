@@ -186,3 +186,49 @@ fn freelist_chain_spans_several_pages_and_is_consumed() {
     );
     assert!(db.committed().page_count <= after_first_round + 16, "no se reutilizaron las páginas liberadas");
 }
+
+/// Una transacción que solo pide páginas (parte nodos propios y no suelta
+/// ninguno de antes), con una cadena hecha de muchas páginas de pocas
+/// entradas: cada página de cadena que termina de pasar queda liberada, y esas
+/// también hay que volcarlas. Es lo que pasa con un snapshot fijado durante
+/// muchos cambios chicos y después uno grande. Hasta v0.6 el `put` devolvía
+/// `Internal` con el disco casi vacío; lo encontró Kani al pedir una
+/// suposición que el motor no cumplía (`tests/kani/freelist.rs`).
+#[test]
+fn a_large_transaction_after_many_small_ones_under_a_snapshot() {
+    let mut db = fresh_db(8192);
+    let mut model = Model::new();
+    db.begin().unwrap();
+    db.put(b"a", b"0").unwrap();
+    db.commit().unwrap();
+    let pinned = db.snapshot().unwrap();
+    for i in 0..1200u32 {
+        db.begin().unwrap();
+        db.put(b"a", &i.to_le_bytes()).unwrap();
+        db.commit().unwrap();
+    }
+    db.release(pinned);
+    model.insert(b"a".to_vec(), 1199u32.to_le_bytes().to_vec());
+    let before = db.committed().page_count;
+    db.begin().unwrap();
+    for i in 0..3000u32 {
+        let (key, val) = (numbered_key(i), vec![3u8; VAL_MAX]);
+        db.put(&key, &val).unwrap();
+        model.insert(key, val);
+    }
+    db.commit().unwrap();
+    assert_matches_model(&mut db, &model, "una transacción grande después de muchas chicas");
+    // Y las que se liberaron al pasar la cadena vuelven a servir: rehacer todo no agranda la base.
+    let once = db.committed().page_count;
+    for round in 0..3u32 {
+        db.begin().unwrap();
+        for i in 0..3000u32 {
+            let (key, val) = (numbered_key(i), vec![round as u8; VAL_MAX]);
+            db.put(&key, &val).unwrap();
+            model.insert(key, val);
+        }
+        db.commit().unwrap();
+    }
+    assert_matches_model(&mut db, &model, "rehecho tres veces");
+    println!("de {before} páginas a {once}, y {} después de rehacerlo tres veces", db.committed().page_count);
+}

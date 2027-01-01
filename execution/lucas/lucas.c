@@ -86,14 +86,6 @@
 #define SLOT_LABEL "slot0"              /* como lo nombran el operador y `status` */
 #define SLOT_GUEST_NAME "modbus_server" /* argv[0] del invitado y título de su ventana */
 #endif
-/* Qué espera el par cuando él cerró una conexión y después la cierra el invitado. Shadow
- * Twin espera que el gemelo se lo confirme: así sabe que terminó con la muestra, y no vuelve
- * a usar ese número de conexión hasta entonces. mercury_gate no espera nada: da la conexión
- * por cerrada y reusa su lugar enseguida, así que una confirmación tardía le llegaría a la
- * conexión siguiente (ver conn_close). */
-#ifndef SLOT_PEER_WAITS_FOR_CLOSE
-#define SLOT_PEER_WAITS_FOR_CLOSE false
-#endif
 
 /* setvar_vaddr en el SDF */
 uintptr_t guest_vaddr, gate_vaddr, wl_ctrl_vaddr, wl_shm_vaddr, ctl_vaddr;
@@ -124,7 +116,7 @@ typedef enum { CONN_FREE, CONN_PENDING, CONN_ACCEPTED } conn_state_t;
 typedef struct conn {
     conn_state_t state;
     bool peer_closed;
-    uint32_t epoch;           /* cuántas conexiones abrió Mercury en este lugar */
+    uint32_t epoch;           /* la que le puso Mercury al abrirla; se le repite en cada registro (sot/stream.h) */
     uint8_t inbox[INBOX_BYTES];
     uint32_t head, tail;      /* bytes pendientes de entregar al invitado */
 } conn_t;
@@ -213,10 +205,10 @@ static void child_start(void)
 /* Mercury: flujo de cápsulas                                          */
 /* ------------------------------------------------------------------ */
 
-static bool gate_send(uint8_t type, uint16_t conn, const void *data, uint32_t len)
+static bool gate_send(uint8_t type, const conn_t *c, const void *data, uint32_t len)
 {
     static uint8_t rec[sizeof(sot_stream_hdr_t) + SOT_STREAM_CHUNK];
-    sot_stream_hdr_t h = { .type = type, .conn = conn, .len = len };
+    sot_stream_hdr_t h = { .type = type, .conn = (uint16_t)(c - conns), .len = len, .epoch = c->epoch };
     memcpy(rec, &h, sizeof h);
     if (len) memcpy(rec + sizeof h, data, len);
     if (!sot_ring_put_rec(&gate.tx, rec, (uint32_t)sizeof h + len)) return false;
@@ -231,11 +223,10 @@ static uint32_t inbox_used(const conn_t *c)
 
 /* Una cápsula llegó para `c`: se verifica y, solo si pasa, su contenido queda
  * disponible para el invitado. Lo que no pasa se descarta y se cuenta. */
-static void deliver_capsule(conn_t *c, const uint8_t *capsule, uint32_t len)
+static void deliver_capsule(conn_t *c, bool conn_exists, const uint8_t *capsule, uint32_t len)
 {
     const uint8_t *payload = NULL;
     size_t payload_len = 0;
-    bool conn_exists = c->state != CONN_FREE;
     uint32_t room = conn_exists ? INBOX_BYTES - inbox_used(c) : 0;
     /* La decisión (y la razón de abrir siempre) está en capsule_intake.h. */
     switch (slot_capsule_intake(&capsule_rx, conn_exists, room, capsule, len, &payload, &payload_len,
@@ -268,14 +259,14 @@ static void gate_receive(void)
         memcpy(&h, rec, sizeof h);
         if (h.conn >= SOT_STREAM_MAX_CONNS || h.len > (uint32_t)n - sizeof h) continue;
         conn_t *c = &conns[h.conn];
+        bool current = c->state != CONN_FREE && h.epoch == c->epoch;
         if (h.type == SOT_STREAM_OPEN) {
-            uint32_t epoch = c->epoch + 1;      /* otra conexión en este lugar: la anterior ya no existe */
-            memset(c, 0, sizeof *c);
-            c->epoch = epoch;
+            memset(c, 0, sizeof *c);            /* otra conexión en este lugar: la anterior ya no existe */
+            c->epoch = h.epoch;
             c->state = CONN_PENDING;
         } else if (h.type == SOT_STREAM_DATA) {
-            deliver_capsule(c, rec + sizeof h, h.len);      /* también si la conexión ya no existe */
-        } else if (h.type == SOT_STREAM_CLOSE && c->state != CONN_FREE) {
+            deliver_capsule(c, current, rec + sizeof h, h.len);     /* también si la conexión ya no existe */
+        } else if (h.type == SOT_STREAM_CLOSE && current) {
             c->peer_closed = true;
         }
     }
@@ -423,13 +414,14 @@ static bool sys_sendto(long fd, uint64_t buf, uint64_t len)
 {
     fd_entry_t *f = fd_get(fd);
     if (!f || f->kind != FD_CONN) { child_return(-LINUX_ENOTSOCK); return true; }
-    if (!fd_conn(f)) { child_return(-LINUX_EPIPE); return true; }
+    const conn_t *c = fd_conn(f);
+    if (!c) { child_return(-LINUX_EPIPE); return true; }
     if (len > SOT_STREAM_CHUNK) len = SOT_STREAM_CHUNK;
     const uint8_t *src = guest_ptr(&mem, buf, len);
     if (!src) { child_return(-LINUX_EFAULT); return true; }
     /* Los bytes salen crudos hacia Mercury: es el gate el que decide si son
      * una respuesta válida para un pedido pendiente. */
-    bool sent = gate_send(SOT_STREAM_DATA, (uint16_t)f->conn, src, (uint32_t)len);
+    bool sent = gate_send(SOT_STREAM_DATA, c, src, (uint32_t)len);
     child_return(sent ? (long)len : -LINUX_EAGAIN);
     return true;
 }
@@ -464,16 +456,14 @@ static bool sys_pselect6(long nfds, uint64_t readfds, uint64_t timeout)
     return true;
 }
 
-/* El invitado cierra una conexión, o el slot se reinicia con ella abierta. Al par se le
- * avisa si la conexión seguía abierta de su lado. Si fue él quien la cerró primero, solo si
- * espera la confirmación (SLOT_PEER_WAITS_FOR_CLOSE): para un par que no la espera, cuando
- * le llegue puede haber abierto otra conexión en el mismo lugar, y se la cortaría. */
-static void conn_close(conn_t *c, uint16_t place)
+/* El invitado cierra una conexión, o el slot se reinicia con ella abierta. Al par se le avisa
+ * siempre, también si fue él quien la cerró primero: Shadow Twin lo espera para dar por
+ * terminada una muestra, y a mercury_gate no le hace nada, aunque en ese lugar ya haya abierto
+ * otra conexión, porque el aviso lleva la época de esta. */
+static void conn_close(conn_t *c)
 {
     if (!c) return;             /* descriptor viejo: su conexión ya no existe (fd_conn) */
-    if (!c->peer_closed || SLOT_PEER_WAITS_FOR_CLOSE) {
-        gate_send(SOT_STREAM_CLOSE, place, 0, 0);
-    }
+    gate_send(SOT_STREAM_CLOSE, c, 0, 0);
     c->state = CONN_FREE;
 }
 
@@ -482,7 +472,7 @@ static bool sys_close(long fd)
     fd_entry_t *f = fd_get(fd);
     if (!f || f->kind == FD_CONSOLE) { child_return(f ? 0 : -LINUX_EBADF); return true; }
     if (f->kind == FD_CONN) {
-        conn_close(fd_conn(f), (uint16_t)f->conn);
+        conn_close(fd_conn(f));
     }
     f->kind = FD_FREE;
     child_return(0);
@@ -634,7 +624,7 @@ static void retry_blocked_call(void)
 static void slot_reset_io(void)
 {
     for (unsigned i = 0; i < SOT_STREAM_MAX_CONNS; i++) {
-        conn_close(conns[i].state != CONN_FREE ? &conns[i] : NULL, (uint16_t)i);
+        conn_close(conns[i].state != CONN_FREE ? &conns[i] : NULL);
     }
     memset(fds, 0, sizeof fds);
     fds[0].kind = fds[1].kind = fds[2].kind = FD_CONSOLE;

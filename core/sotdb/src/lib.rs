@@ -39,3 +39,7 @@ pub use error::{Corruption, Error};
 pub use format::{Page, KEY_MAX, PAGE_SIZE, VAL_MAX};
 pub use hash::{Digest, PageHash};
 pub use sha256::Sha256;
+
+#[cfg(kani)]
+#[path = "../tests/kani/support.rs"]
+mod kani_support;

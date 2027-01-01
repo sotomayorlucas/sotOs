@@ -1,0 +1,28 @@
+# sotOs "Clementina" · herramientas de verificación acotada (v0.7), fijadas. NINGUNA se parchea.
+#
+# Van aparte de pins.lock a propósito: no hacen falta para construir ni para `make test`,
+# pesan unos 900 MiB entre las dos y `fetch.sh` (y con él CI) no las baja. Las materializa
+# third_party/fetch_verify.sh, a pedido, en third_party/_cache/, sin tocar nada fuera de ahí.
+#
+# Formato (un registro por línea, '#' comenta):
+#   deb      <dir>  <url>  <sha256>     paquete .deb que se desarma con `ar` y `tar` (no se instala)
+#   tarball  <dir>  <url>  <sha256>
+#   kani-toolchain  <dir de Kani>  <canal de rustup>
+#
+# Los sha256 son los que publica cada proyecto junto al archivo (campo `digest` del release en
+# GitHub, leído el 2026-12-31) y coinciden con lo descargado ese día.
+
+# CBMC 6.11.0: el paquete que publica el proyecto para Ubuntu 24.04 x86-64. Sus binarios
+# enlazan solo con glibc y libstdc++; se probó que corren en Fedora 45.
+deb cbmc-6.11.0 https://github.com/diffblue/cbmc/releases/download/cbmc-6.11.0/ubuntu-24.04-cbmc-6.11.0-Linux.deb b3721aa541038384d7801ea3aeabbcddc3e8845ac8f1cbff637cf8dec7481ac8
+
+# Kani 0.69.0: el paquete binario que `cargo kani setup` bajaría a ~/.kani. Acá se extrae en
+# _cache/ y se usa su `kani-driver` directamente, sin instalar el crate `kani-verifier`. Trae
+# su propio CBMC (el que usa Kani; el de arriba es el de los arneses en C).
+tarball kani-0.69.0 https://github.com/model-checking/kani/releases/download/kani-0.69.0/kani-0.69.0-x86_64-unknown-linux-gnu.tar.gz 1e1085ea784c153027bc0160b37fc530efbebad31751158f2a8063684de23e35
+
+# El compilador de Rust contra el que está construido ese Kani (su archivo
+# rust-toolchain-version; fetch_verify.sh comprueba que coincida). Lo baja rustup, que
+# verifica sus propios hashes, al RUSTUP_HOME de _cache/. No cambia el toolchain por defecto
+# (1.97.0, pins.lock), con el que se sigue compilando todo lo que va al sistema.
+kani-toolchain kani-0.69.0 beta-2026-12-22
