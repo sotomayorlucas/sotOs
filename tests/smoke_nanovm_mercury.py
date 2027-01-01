@@ -185,9 +185,9 @@ def wait_guest_ready(q, logins_before, timeout=180):
 
 def test_boot(q):
     print('arranque')
-    q.wait_serial('mercury_gate: listo', 60)
-    q.wait_serial('sotHyper: arrancando la nanoVM', 60)
-    q.wait_serial('Consola de operador', 60)
+    q.wait_serial('mercury_gate: listo', 60, split_ok=True)
+    q.wait_serial('sotHyper: arrancando la nanoVM', 60, split_ok=True)
+    q.wait_serial('Consola de operador', 60, split_ok=True)
     check('seL4 + Microkit arrancan hasta sotsh por el puerto serie', True)
     caps = q.sotsh('caps')
     check('sotsh tiene canal de control hacia el slot sotHyper', 'sothyper_vmm_0' in caps and 'status start stop' in caps, caps)

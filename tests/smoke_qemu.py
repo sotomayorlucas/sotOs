@@ -750,7 +750,7 @@ def main():
         check('la escritura quedo en el legado', r[2] == '0003000000050103020abc', r[2])
         r = exchange(q, [BAD_PROTO])
         check('pedido fuera de contrato: sin respuesta y conexion cortada', r[0] == '', r[0])
-        q.wait_serial('alerta TIPO-I', 20)
+        q.wait_serial('alerta TIPO-I', 20, split_ok=True)
         check('Shadow Twin detecta que el legado lo habria aceptado (Tipo I)', True)
 
         print('teclado real -> sotsh -> Mercury: perfil deception')

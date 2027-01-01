@@ -95,7 +95,7 @@ def first_boot(disk):
         check('control: el slot 0 atiende', r[0] == '00010000000701030400000001', r)
         check('un pedido fuera de contrato se corta', exchange(q, [BAD_PROTO])[0] == '')
         try:
-            q.wait_serial('alerta TIPO-I', 20)
+            q.wait_serial('alerta TIPO-I', 20, split_ok=True)
         except TimeoutError:
             pass
         q.type('mercury attenuate ro\n')

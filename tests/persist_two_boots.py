@@ -103,7 +103,7 @@ def first_boot():
               and opened['root'] == '0' * 64, opened)
         check('control: un pedido valido pasa', exchange(q, READ_0_2) == READ_OK)
         check('un pedido fuera de contrato se corta (hardening)', exchange(q, BAD_FIRST) == '')
-        q.wait_serial('alerta TIPO-I', 20)
+        q.wait_serial('alerta TIPO-I', 20, split_ok=True)
         check('Shadow Twin lo marca Tipo I: el contrato rechaza, el legado lo habria aceptado', True)
 
         print('  el gemelo se cuelga con una muestra en curso')
@@ -116,7 +116,7 @@ def first_boot():
         check('y todavia no vencio: el plazo es tiempo que pasa, no un contador que se fuerza',
               'alerta TIMEOUT' not in serial or time.time() - started > WATCHDOG_SECONDS, time.time() - started)
         try:
-            q.wait_serial('alerta TIMEOUT', 40)
+            q.wait_serial('alerta TIMEOUT', 40, split_ok=True)
         except TimeoutError:
             pass
         elapsed = time.time() - started
