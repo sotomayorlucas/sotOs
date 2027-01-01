@@ -34,12 +34,28 @@ def escape(text):
     return ''.join(ESCAPES.get(ch, ch) for ch in text)
 
 
+def breaks(escaped):
+    """Dónde se puede cortar un nombre al final de un renglón: después de una barra, y después de un guion
+    bajo solo si quedan por lo menos seis letras de cada lado dentro de ese tramo. Un nombre corto no se
+    corta nunca: `z_core` partido en `z_` y `core` no se lee."""
+    def segment(part):
+        pieces = part.split('\\_')
+        total = sum(len(x) for x in pieces) + len(pieces) - 1
+        out, before = pieces[0], len(pieces[0])
+        for piece in pieces[1:]:
+            before += 1
+            out += '\\_' + ('\\allowbreak{}' if before >= 6 and total - before >= 6 else '') + piece
+            before += len(piece)
+        return out
+    return '/\\allowbreak{}'.join(segment(part) for part in escaped.split('/'))
+
+
 def code(text):
-    """Código en línea: se puede cortar después de una barra o de un guion bajo."""
+    """Código en línea: se puede cortar donde dice breaks()."""
     # Un nombre largo en CamelCase (GetEnvironmentVariableA) se puede cortar antes de una mayúscula:
     # si no, tres seguidos en un renglón se salen del margen.
     text = re.sub(r'[A-Za-z0-9]{16,}', lambda m: re.sub(r'(?<=[a-z0-9])(?=[A-Z])', '\x00', m.group(0)), text)
-    out = escape(text).replace('/', r'/\allowbreak{}').replace(r'\_', r'\_\allowbreak{}').replace('\x00', r'\allowbreak{}')
+    out = breaks(escape(text)).replace('\x00', r'\allowbreak{}')
     return r'\cod{' + out + '}'
 
 
@@ -59,7 +75,7 @@ class Inline:
             return self.keep(r'\href{' + target.replace('%', r'\%').replace('#', r'\#') + '}{' + self.render(label) + '}')
         plain = label.strip('`')
         if re.fullmatch(r'[\w./\-]+', plain) and ('/' in plain or '.' in plain):
-            return self.keep(r'\ruta{' + escape(plain).replace('/', r'/\allowbreak{}').replace(r'\_', r'\_\allowbreak{}') + '}')
+            return self.keep(r'\ruta{' + breaks(escape(plain)) + '}')
         return self.keep(self.render(label))
 
     def render(self, text):
@@ -197,12 +213,15 @@ def is_drawing(lines):
 
 # ------------------------------------------------------------------ lo que agrega el PDF ----
 
-PREAMBLE = r'''% sotOs 1.4 "Clementina" · arquitectura del sistema, con diagramas.
+PREAMBLE = r'''% sotOs 1.5 "Clementina" · arquitectura del sistema, con diagramas.
 % GENERADO por tools/arch2tex.py desde docs/ARCHITECTURE.md: no se edita a mano. Para cambiar el texto se
 % cambia el Markdown y se vuelve a generar; los tres diagramas y la portada están en el generador.
 % Compilar:  cd docs/architecture && latexmk -pdf sotos-arquitectura.tex   (o dos pasadas de pdflatex)
 \documentclass[11pt,a4paper]{article}
 \usepackage[T1]{fontenc}
+% Para quien copia texto del PDF o lo pasa por un extractor: que cada glifo diga qué carácter es (el guion
+% bajo de la letra de máquina, las comillas angulares), y no lo tenga que adivinar.
+\input{glyphtounicode}\pdfgentounicode=1
 \usepackage[utf8]{inputenc}
 \usepackage[spanish,es-noquoting,es-tabla,es-noshorthands]{babel}
 \usepackage{lmodern}
@@ -243,7 +262,7 @@ PREAMBLE = r'''% sotOs 1.4 "Clementina" · arquitectura del sistema, con diagram
 \titleformat{\section}{\Large\bfseries\color{acento}}{\thesection}{0.7em}{}
 \titleformat{\subsection}{\large\bfseries\color{tinta}}{\thesubsection}{0.6em}{}
 \pagestyle{fancy}\fancyhf{}
-\fancyhead[L]{\small\color{gris}sotOs 1.4 · arquitectura}
+\fancyhead[L]{\small\color{gris}sotOs 1.5 · arquitectura}
 \fancyhead[R]{\small\color{gris}\nouppercase{\leftmark}}
 \fancyfoot[C]{\small\color{gris}\thepage}
 \renewcommand{\headrulewidth}{0.3pt}
@@ -273,7 +292,7 @@ PREAMBLE = r'''% sotOs 1.4 "Clementina" · arquitectura del sistema, con diagram
 TITLE = r'''\begin{titlepage}
 \vspace*{3cm}
 {\color{acento}\rule{\linewidth}{1.2pt}}\\[0.6cm]
-{\Huge\bfseries sotOs 1.4 «Clementina»}\\[0.25cm]
+{\Huge\bfseries sotOs 1.5 «Clementina»}\\[0.25cm]
 {\LARGE Arquitectura del sistema}\\[0.5cm]
 {\large\color{gris}seL4 sin modificar · Microkit · una frontera que entiende el protocolo de lo que confina}\\[0.6cm]
 {\color{acento}\rule{\linewidth}{1.2pt}}
@@ -290,7 +309,7 @@ TITLE = r'''\begin{titlepage}
 \vspace{1.2cm}
 {\small\color{gris}Un comentario del sistema para leerlo con el código al lado: cada sección dice qué archivo abrir.
 Donde el documento afirma que algo está verificado dice con qué herramienta y con qué cotas; donde no se probó, lo dice.
-Las figuras 1, 3 y 6 se dibujaron para esta versión en PDF; las otras dos son las del texto original.}
+@FIGURES@}
 \end{titlepage}
 
 \tableofcontents
@@ -306,7 +325,7 @@ FIG_SYSTEM = r'''\begin{figure}[H]\centering
   \node[inv,right=of pipe] (stack) {\cod{net\_stack}\\lwIP · reloj};
   \begin{scope}[on background layer]\node[grupo,draw=engano,fit=(qnet)(pipe)(stack),label={[rot,text=engano]above:no confiable}] (red) {};\end{scope}
   % la frontera
-  \node[kern,below=11mm of stack,minimum width=44mm,minimum height=17mm] (gate) {\textbf{\cod{mercury\_gate}}\\delimita · contrato · atenúa\\una fila por slot};
+  \node[kern,below=16mm of stack,minimum width=44mm,minimum height=17mm] (gate) {\textbf{\cod{mercury\_gate}}\\delimita · contrato · atenúa\\una fila por slot};
   % los slots
   \node[caja,right=17mm of gate,yshift=27mm,minimum width=52mm] (s0) {slot 0 · \cod{lucas\_slot\_0} $\supset$ \cod{sotbox\_0}\\Modbus/TCP \cod{:502}};
   \node[caja,below=2mm of s0,minimum width=52mm] (s1) {slot 1 · \cod{sothyper\_vmm\_0} $\supset$ VM\\un Linux entero \cod{:5020}};
@@ -320,6 +339,7 @@ FIG_SYSTEM = r'''\begin{figure}[H]\centering
   \node[caja,left=14mm of gate,yshift=6mm,minimum width=40mm] (shadow) {\cod{mercury\_shadow}\\gemelos de los slots 0, 2, 3 y 6};
   \node[caja,below=4mm of shadow,minimum width=40mm] (fs) {\cod{sotfs} · sotDB\\$\rightarrow$ \cod{virtio\_blk\_drv}};
   \node[caja,left=9mm of fs,minimum width=34mm] (trace) {\cod{sot\_trace}\\solo lee eventos};
+  \node[op,left=9mm of shadow,minimum width=34mm] (web) {\cod{sot\_web} · panel web\\lee estado; pide, no hace};
   % el operador
   \node[op,below=16mm of gate,minimum width=30mm] (orch) {\cod{sotsh\_orch}\\consola de control};
   \node[op,left=of orch] (term) {\cod{sotos\_term}};
@@ -339,12 +359,14 @@ FIG_SYSTEM = r'''\begin{figure}[H]\centering
   \draw[fl] (term) -- node[et,right]{ventanas} (zc);
   \draw[fl] (mui.south) |- ([yshift=2mm]zc.west);
   \draw[fl,<->] (zc) -- (hw);
+  \draw[fl,<->] ([xshift=-9mm]stack.south) -- ++(0,-9mm) -| node[et,pos=0.25,below]{HTTP \cod{:9090}, cupo aparte} (web.north);
+  \draw[fl] (web.west) -- ++(-5mm,0) |- node[et,pos=0.75,above]{1 de 5 acciones} (oper.west);
   \draw[fld] (slots.west|-zc.east) -- node[et,above]{ventanas de los slots 0, 1 y 2} (zc.east);
 \end{tikzpicture}}
-\caption{El sistema en v1.4 (AArch64). Cada caja es un \emph{protection domain} de Microkit, o un grupo de ellos; $\supset$ señala
+\caption{El sistema en v1.5 (AArch64). Cada caja es un \emph{protection domain} de Microkit, o un grupo de ellos; $\supset$ señala
 a un hijo que solo conoce a su padre. Las flechas son canales y memoria compartida del plano del sistema: no hay otros caminos.
 \cod{sot\_trace} lee, en solo lectura, las páginas de eventos de \cod{mercury\_gate}, \cod{mercury\_shadow}, \cod{z\_core} y
-\cod{sotsh\_orch} (no se dibujan: no son canales), y no tiene canal hacia ninguno. En RISC-V faltan los slots 1, 4 y 6.}
+\cod{sotsh\_orch} (no se dibujan: no son canales), y no tiene canal hacia ninguno. Desde v1.5 la red llega también a \cod{sot\_web}, que no alcanza a ningún slot ni a la frontera: le pide a \cod{sotsh\_orch}. En RISC-V faltan los slots 1, 4 y 6.}
 \end{figure}
 '''
 
@@ -403,7 +425,20 @@ CAPTION_DISK = 'Las dos zonas del disco, y quién escribe cada una.'
 CAPTION_TRACE = 'sotTrace: cada fuente escribe su página; \\cod{sot\\_trace} las lee y arma un registro solo, que guarda \\cod{sotfs}.'
 CAPTION_HTTP = 'Las dos etapas del veredicto de HTTP: la escrita a mano arma un registro, y el contrato generado decide sobre él.'
 # Los dibujos de texto del Markdown, en el orden en que aparecen.
-DRAWINGS = (CAPTION_GRAPH, CAPTION_DISK, CAPTION_TRACE, CAPTION_HTTP)
+CAPTION_WEB = (r'sotWeb: el que lee la red no tiene autoridad, y el que tiene autoridad no lee la red. Entre \cod{sot\_web} y '
+               r'\cod{sotsh\_orch} viajan doce bytes con un número de acción; la orden la arma la consola.')
+DRAWINGS = (CAPTION_GRAPH, CAPTION_DISK, CAPTION_TRACE, CAPTION_HTTP, CAPTION_WEB)
+
+
+def figures_note(tex):
+    """La frase de la portada sobre las figuras, contada sobre el documento que salió: cuáles son diagramas
+    hechos para el PDF y cuántas son los dibujos de texto del Markdown."""
+    figures = re.findall(r'\\begin\{figure\}.*?\\end\{figure\}', tex, re.S)
+    drawn = [str(n) for n, f in enumerate(figures, 1) if 'tikzpicture' in f]
+    words = ('cero', 'una', 'dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve')
+    rest = len(figures) - len(drawn)
+    return ('Las figuras %s y %s son diagramas hechos para esta versión en PDF; las otras %s son los dibujos de texto del original.'
+            % (', '.join(drawn[:-1]), drawn[-1], words[rest] if rest < len(words) else rest))
 
 
 def git(*args):
@@ -467,7 +502,7 @@ def generate():
     if codes != len(DRAWINGS):
         raise SystemExit('arch2tex: se esperaban %d dibujos de texto y hay %d' % (len(DRAWINGS), codes))
     out.append('\\end{document}\n')
-    return '\n'.join(out)
+    return '\n'.join(out).replace('@FIGURES@', figures_note('\n'.join(out)))
 
 
 def main():
