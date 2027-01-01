@@ -83,6 +83,9 @@ extern char _guest_dtb_image[], _guest_dtb_image_end[];
 /* setvar_vaddr en el SDF. Los dos últimos quedan en 0 en un sistema sin compositor. */
 uintptr_t guest_ram_vaddr, gate_vaddr, ctl_vaddr, console_vaddr, wl_ctrl_vaddr, wl_shm_vaddr;
 uintptr_t wl2_ctrl_vaddr, wl2_shm_vaddr, wl3_ctrl_vaddr, wl3_shm_vaddr;
+/* Las páginas de Z Server de cada cliente (sot/zsurface.h). En la de respuesta z-core dice qué
+ * cuadro mostró; el puente no la usa, y queda mapeada en solo lectura. */
+uintptr_t z_surf_vaddr, z_done_vaddr, z2_surf_vaddr, z2_done_vaddr, z3_surf_vaddr, z3_done_vaddr;
 
 /* ------------------------------------------------------------------ */
 /* Estado del slot                                                     */
@@ -432,10 +435,12 @@ static bool wl_init(void)
 {
     const uintptr_t ctrl[VM_WL_CLIENTS] = { wl_ctrl_vaddr, wl2_ctrl_vaddr, wl3_ctrl_vaddr };
     const uintptr_t shm[VM_WL_CLIENTS] = { wl_shm_vaddr, wl2_shm_vaddr, wl3_shm_vaddr };
+    const uintptr_t surf[VM_WL_CLIENTS] = { z_surf_vaddr, z2_surf_vaddr, z3_surf_vaddr };
     bool ok = true;
     for (unsigned i = 0; i < VM_WL_CLIENTS; i++) {
         wl_client_t *w = &wl_clients[i];
         wlt_init(&w->tunnel, (void *)ctrl[i], L_WL_RING, (uint8_t *)shm[i], L_WL_SHM_SIZE, w->mirrors, sizeof w->mirrors);
+        wlt_attach_z(&w->tunnel, (void *)surf[i]);
         ok = guest_wl_init(&w->device, i, CH_ORCH) && ok;
     }
     return ok;

@@ -210,7 +210,9 @@ static void cmd_help(void)
         "  fs snapshot [release]        sotDB: fija la generacion confirmada y la informa; release suelta las fijadas\r\n"
         "  fs verify                    sotDB: recorre y verifica el arbol entero; muestra generacion y raiz Merkle\r\n"
         "  history | clear | help\r\n"
-        "Teclas del compositor: Super+Tab foco, Super+Space lanzador, Super+Esc operador.\r\n");
+        "Teclas de Z Server: Super+Tab foco, Super+Space lanzador, Super+Esc operador, Super+1..4 escritorio\r\n"
+        "  (con Shift: manda la ventana), Super+Enter autoriza un pegado entre dominios. En la terminal:\r\n"
+        "  Ctrl+Shift+C copia el renglon, Ctrl+Shift+V pega.\r\n");
 }
 
 static void cmd_caps(void)

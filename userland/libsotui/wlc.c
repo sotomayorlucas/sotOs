@@ -239,6 +239,10 @@ unsigned wlc_dispatch(wlc_t *c)
     if (sent) {
         microkit_notify(c->ch);
     }
+    if (c->clip_waiting && c->z_done && __atomic_load_n(&c->z_done->clip_done_seq, __ATOMIC_ACQUIRE) == c->z->clip_req_seq) {
+        c->clip_waiting = false;
+        out |= WLC_EV_CLIP;
+    }
     return out;
 }
 
@@ -256,10 +260,69 @@ bool wlc_next_click(wlc_t *c, wlc_click_t *k)
     return true;
 }
 
+void wlc_attach_z(wlc_t *c, void *surf_page, const void *done_page)
+{
+    c->z = surf_page;
+    c->z_done = done_page;
+    if (!c->z) return;
+    memset(c->z, 0, sizeof *c->z);
+    c->z->version = Z_SURFACE_VERSION;
+    c->z->magic = Z_SURFACE_MAGIC;
+}
+
+/* Describe la superficie en la página de z-core: un buffer, al principio de la región.
+ * `commit_seq` va al final: publica lo anterior. */
+static void publish_surface(wlc_t *c)
+{
+    if (!c->z) return;
+    z_surface_ctrl_t *s = &c->z->surface[0];
+    s->surface_id = ID_SURFACE;
+    s->num_bufs = 1;
+    s->buf_offset[0] = 0;
+    s->width = (uint32_t)c->surf.w;
+    s->height = (uint32_t)c->surf.h;
+    s->stride = (uint32_t)c->surf.w * 4u;
+    s->format = Z_FORMAT_XRGB8888;
+    s->active_buf_idx = 0;
+    s->damage_x = 0;
+    s->damage_y = 0;
+    s->damage_w = s->width;
+    s->damage_h = s->height;
+    __atomic_store_n(&s->commit_seq, s->commit_seq + 1u, __ATOMIC_RELEASE);
+}
+
+void wlc_clip_offer(wlc_t *c, const void *data, uint32_t len)
+{
+    if (!c->z) return;
+    len = len < Z_CLIP_MAX ? len : Z_CLIP_MAX;
+    memcpy(c->z->clip_offer, data, len);
+    c->z->clip_offer_len = len;
+    __atomic_store_n(&c->z->clip_offer_seq, c->z->clip_offer_seq + 1u, __ATOMIC_RELEASE);
+    microkit_notify(c->ch);
+}
+
+void wlc_clip_request(wlc_t *c)
+{
+    if (!c->z) return;
+    c->clip_waiting = true;
+    __atomic_store_n(&c->z->clip_req_seq, c->z->clip_req_seq + 1u, __ATOMIC_RELEASE);
+    microkit_notify(c->ch);
+}
+
+uint32_t wlc_clip_take(wlc_t *c, uint8_t out[Z_CLIP_MAX])
+{
+    if (!c->z_done) return 0;
+    uint32_t len = __atomic_load_n(&c->z_done->clip_len, __ATOMIC_ACQUIRE);
+    len = len < Z_CLIP_MAX ? len : Z_CLIP_MAX;
+    memcpy(out, c->z_done->clip, len);
+    return len;
+}
+
 void wlc_commit(wlc_t *c)
 {
     if (!c->configured) return;
     sot_wl_msg_t m;
+    publish_surface(c);
     sot_wl_begin(&m, ID_SURFACE, WL_SURFACE_ATTACH);
     sot_wl_u32(&m, ID_BUFFER);
     sot_wl_u32(&m, 0);

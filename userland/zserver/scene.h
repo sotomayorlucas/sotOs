@@ -20,7 +20,9 @@
 #pragma once
 #include <stdbool.h>
 
+#ifndef SCENE_MAX_WIN            /* los arneses de CBMC la achican: el código es el mismo */
 #define SCENE_MAX_WIN 32
+#endif
 
 /* Medidas del marco de confianza. Las comparte quien dibuja (decor.c). */
 #define SCENE_BAR_H   24    /* barra superior del escritorio */

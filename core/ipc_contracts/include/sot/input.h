@@ -38,16 +38,21 @@ typedef struct sot_input_event {
 
 /* Subconjunto de códigos evdev usados por el compositor y los clientes. */
 #define SOT_KEY_ESC 1
+#define SOT_KEY_1 2             /* 1 a 4 son consecutivas (v1.1) */
 #define SOT_KEY_BACKSPACE 14
 #define SOT_KEY_TAB 15
 #define SOT_KEY_ENTER 28
 #define SOT_KEY_LEFTCTRL 29
 #define SOT_KEY_LEFTSHIFT 42
+#define SOT_KEY_C 46
+#define SOT_KEY_V 47
 #define SOT_KEY_RIGHTSHIFT 54
 #define SOT_KEY_LEFTALT 56
 #define SOT_KEY_SPACE 57
 #define SOT_KEY_CAPSLOCK 58
 #define SOT_KEY_F1 59
+#define SOT_KEY_F11 87
+#define SOT_KEY_F12 88
 #define SOT_KEY_RIGHTCTRL 97
 #define SOT_KEY_RIGHTALT 100
 #define SOT_KEY_HOME 102

@@ -74,6 +74,12 @@ SOURCES = {
     'session': (['mercury/gate/session.c'],
                 ['mercury/gate', 'mercury/dnp3', 'mercury/resp', 'core/ipc_contracts/include', '@gen'],
                 ['--slice-formula', '--drop-unused-functions']),
+    # Z Server (v1.1). El arnés de zsurface incluye el .c: le cambia cómo se lee la página.
+    'zsurface': ([], ['userland/zserver', 'core/ipc_contracts/include'],
+                 ['--unsigned-overflow-check', '--slice-formula', '--sat-solver', 'cadical']),
+    'zscene': (['userland/zserver/zscene.c', 'userland/zserver/scene.c'],
+               ['userland/zserver', 'userland/libsotui', 'core/ipc_contracts/include'],
+               ['--slice-formula', '--drop-unused-functions', '--sat-solver', 'cadical']),
 }
 FAMILIES = {
     'dnp3': 'DNP3, etapa de enlace: memoria, tamanos, y desarmar y rearmar da la misma trama',
@@ -81,6 +87,8 @@ FAMILIES = {
     'capsule': 'capsulas MCP1: memoria, que se exige para aceptar, y que un rechazo no cambia nada',
     'resp': 'RESP, largos en decimal: memoria, cotas, y que delimitar y reconocer no se contradicen',
     'session': 'maquinas de sesion: ningun OPERATE sin su SELECT, ninguna respuesta de otra clase',
+    'zsurface': 'Z Server, superficies: con la pagina del cliente cambiando en cada lectura, lo aceptado cabe en su region',
+    'zscene': 'Z Server, escena y recorte: la vista, a que le pega el puntero y la copia final de pixeles',
 }
 DNP3_USER_MAX = 250
 CAPSULE_PAYLOAD_MAX = 292
@@ -120,6 +128,18 @@ def session(what, unwind, steps=SESSION_STEPS):
     return Case('session', what.lower(), ['HARNESS_' + what, 'STEPS=%d' % steps], unwind)
 
 
+ZS_SNAPSHOT = Case('zsurface', 'snapshot', ['HARNESS_SNAPSHOT', 'HOSTILE_PAGE'], 6)
+ZS_PIXEL = Case('zsurface', 'pixel', ['HARNESS_SNAPSHOT', 'HOSTILE_PAGE', 'PIXEL_SIDE=64u'], 6)
+# Con la página hostil cada lectura ya devuelve cualquier cosa: reintentar la copia no agrega casos.
+ZS_FIND = Case('zsurface', 'find', ['HARNESS_FIND', 'HOSTILE_PAGE', 'COPY_TRIES=1'], 6)
+ZS_STABLE = Case('zsurface', 'stable', ['HARNESS_STABLE'], 6)
+ZSC_BLIT = Case('zscene', 'blit', ['HARNESS_BLIT'], 6)
+
+
+def zscene(what, n):
+    return Case('zscene', '%s n=%d' % (what.lower(), n), ['HARNESS_' + what, 'SCENE_MAX_WIN=%d' % n, 'Z_SCENE_MAX=%du' % n], n + 2)
+
+
 CAPSULE_OPEN = Case('capsule', 'open', ['HARNESS_OPEN'], 34)
 DNP3_REFUSE = Case('dnp3', 'refuse', ['HARNESS_REFUSE'], 1)
 DNP3_FRAME_SIZE = Case('dnp3', 'frame_size', ['HARNESS_FRAME_SIZE'], 1)
@@ -135,6 +155,7 @@ def all_cases():
     cases += [ring_op('PRODUCER', op, cap) for op in ('WRITE', 'REC') for cap in RING_CAPS]
     cases += [resp_wire(what, n) for n in range(RESP_LEN_MAX, 0, -1) for what in ('REQUEST', 'REPLY', 'FRAME')]
     cases += [session('SELECT', 20), session('TURN', 12), session('ENGINE', 10)]
+    cases += [ZS_SNAPSHOT, ZS_PIXEL, ZS_FIND, ZS_STABLE, zscene('APPLY', 4), zscene('APPLY', 6), zscene('HIT', 4), ZSC_BLIT]
     cases += [CAPSULE_OPEN] + [capsule_seal(n) for n in range(CAPSULE_PAYLOAD_MAX + 8, -1, -1)]
     return cases
 
@@ -143,6 +164,7 @@ def all_cases():
 RING_H = 'core/ipc_contracts/include/sot/ring.h'
 LINK_C, OPEN_C, SEAL_C = 'mercury/dnp3/dnp3_link.c', 'mercury/capsules/capsule_open.c', 'mercury/capsules/capsule_seal.c'
 RESP_C, SESSION_C = 'mercury/resp/resp_wire.c', 'mercury/gate/session.c'
+ZSURFACE_C, ZSCENE_C, SCENE_C, DECOR_C = (('userland/zserver/%s.c' % n) for n in ('zsurface', 'zscene', 'scene', 'decor'))
 DNP3_P, RESP_P = 'mercury/gate/proto_dnp3.c', 'mercury/gate/proto_resp.c'
 MUTANTS = [
     (LINK_C, 'return n >= total ? (int)total : 0;', 'return n + 1 >= total ? (int)total : 0;', [DNP3_FRAME_SIZE],
@@ -201,6 +223,30 @@ MUTANTS = [
      [session('TURN', 12)], 'da por respuesta de un GET un texto'),
     ('@gen/mcp1_envelope.h', 'if (w > c->end - c->pos) return COMIC_E_TRUNC;', '', [CAPSULE_OPEN],
      'el reconocedor generado lee un entero sin comprobar que este entero'),
+    # ---- Z Server (v1.1) ----
+    (ZSURFACE_C, '    if (mine->active_buf_idx >= mine->num_bufs) return ZS_E_INDEX;\n', '', [ZS_SNAPSHOT], 'no mira que el indice de buffer exista'),
+    (ZSURFACE_C, '    uint32_t span = mine->stride * mine->height;\n    if ((offset & 3u) || (uint64_t)offset + span > (uint64_t)frame_bytes) return ZS_E_BOUNDS;',
+     '    uint32_t span = mine->stride * mine->height;\n    if ((offset & 3u) || offset + span > frame_bytes) return ZS_E_BOUNDS;', [ZS_SNAPSHOT],
+     'suma el offset en 32 bits: da la vuelta'),
+    (ZSURFACE_C, '    return judge(&mine, frame_bytes, out);\n}', '    zs_status_t status = judge(&mine, frame_bytes, out);\n    out->height = ZS_LOAD(shared->height);\n    return status;\n}',
+     [ZS_SNAPSHOT], 'vuelve a leer el alto de la pagina despues de validarlo (TOCTOU)'),
+    (ZSURFACE_C, '    uint32_t offset = mine->buf_offset[mine->active_buf_idx];', '    uint32_t offset = mine->buf_offset[ZS_LOAD(mine->active_buf_idx)];',
+     [ZS_SNAPSHOT], 'elige el buffer con otra lectura del indice'),
+    (ZSURFACE_C, 'mine->stride < mine->width * 4u || ', '', [ZS_SNAPSHOT], 'acepta un stride menor que el ancho'),
+    (ZSURFACE_C, ' || mine->height > Z_SURFACE_SIDE_MAX) return ZS_E_SIZE;', ') return ZS_E_SIZE;', [ZS_SNAPSHOT], 'no le pone tope al alto: el producto desborda'),
+    (ZSURFACE_C, '&& snap.surface_id == surface_id) {', ') {', [ZS_FIND], 'devuelve la primera superficie valida, sea de quien sea'),
+    (ZSURFACE_C, '    if (mine->format != Z_FORMAT_ARGB8888 && mine->format != Z_FORMAT_XRGB8888) return ZS_E_FORMAT;\n', '', [ZS_STABLE], 'acepta cualquier formato'),
+    (ZSCENE_C, 'if (id < 0 || view->win[id].used || !rect_ok(e)) {', 'if (id < 0 || !rect_ok(e)) {', [zscene('APPLY', 4)], 'pone dos veces la misma superficie'),
+    (ZSCENE_C, 'if (id < 0 || view->win[id].used || !rect_ok(e)) {', 'if (id < 0 || view->win[id].used) {', [zscene('APPLY', 4)], 'acepta un rectangulo imposible'),
+    (ZSCENE_C, '    uint32_t count = mine->count < Z_SCENE_MAX ? mine->count : Z_SCENE_MAX;', '    uint32_t count = mine->count;', [zscene('APPLY', 4)],
+     'cree la cantidad de entradas que dice z-wm'),
+    (ZSCENE_C, 'if (focus >= 0 && view->win[focus].used && view->win[focus].visible) {', 'if (focus >= 0) {', [zscene('APPLY', 4)],
+     'le da el foco a una ventana que no esta en la vista'),
+    (SCENE_C, "    if (y < SCENE_BAR_H) {\n        z = SCENE_ZONE_BAR;             /* la barra tapa cualquier ventana */\n    } else {", '    {', [zscene('HIT', 4)],
+     'un clic sobre la barra le pega a la ventana de abajo'),
+    (SCENE_C, '            if (w->visible && rect_has(w->outer, x, y)) {', '            if (rect_has(w->outer, x, y)) {', [zscene('HIT', 4)], 'le pega a una ventana que no se ve'),
+    (DECOR_C, '    if (!scene_rect_intersect(r, screen, &r)) return;\n    for (int j', '    for (int j', [ZSC_BLIT], 'copia sin recortar contra la pantalla'),
+    (DECOR_C, '    if (!scene_rect_intersect(content, buffer, &r)) return;\n', '    r = content;\n', [ZSC_BLIT], 'copia todo el contenido aunque el buffer sea mas chico'),
 ]
 
 

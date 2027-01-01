@@ -41,6 +41,10 @@ comprueba:
   I20  sotfs espera al disco sin demorar a la frontera: el driver de bloques, mercury_gate y
        net_stack tienen más prioridad que él, su presupuesto es menor que su período, y tiene la
        pila que necesita el motor de sotDB que aloja desde v0.6
+  I21  Z Server: la política (z_wm) no ve píxeles, pantalla ni entrada; solo habla con z_core, es
+       su hija, con menos prioridad; y el tic de su watchdog no ve nada
+  I22  ningún cliente comparte píxeles con otro: cada región de píxeles, de captura y cada página de
+       sot/zsurface.h tiene un escritor y un lector, que son su cliente y z_core
   L    layout.h, vm_layout.h y el device tree del invitado coinciden con el SDF; las regiones
        con dirección física fija no se superponen
 
@@ -104,7 +108,7 @@ VM_DTS = ROOT / 'execution' / 'sothyper' / 'guest' / 'nanovm.dts'
 # Quedan afuera, a propósito: la memoria de un invitado (la escriben su anfitrión y el
 # propio invitado), las colas y datos de los componentes de sDDF (su protocolo comparte
 # regiones rw y no es nuestro) y los registros y DMA de dispositivos.
-SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_', 'mr_shadow_', 'mr_merc_',
+SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_z_', 'mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_', 'mr_shadow_', 'mr_merc_',
                          'mr_fs_', 'mr_input_ev_ring')
 
 NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net_stack', 'timer_driver'}
@@ -121,7 +125,14 @@ SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2', LUCAS_SL
 SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'), (LUCAS_SLOT_3, 'sotbox_3'),
                (DAVE_SLOT, 'sotbox_4'))
 # Los únicos PDs que pueden estar entre dos slots.
-MEDIATORS = {'mercury_gate', 'sotsh_orch', 'compositor'}
+# Z Server (v1.1): el compositor de antes es z-core (el mecanismo); z-wm es la política y z_tick,
+# el tic de su watchdog. Los drivers de entrada y de video (z-drv-input y z-drv-video en el diseño)
+# son los de sDDF, con el nombre que ya tenían: virtio_input_drv y virtio_gpu_drv.
+Z_CORE, Z_WM, Z_TICK = 'z_core', 'z_wm', 'z_tick'
+Z_PAGES = {'term': 'sotos_term', 'launcher': 'sot_launcher', 'mercui': 'mercury_ui', 'slot0': LUCAS_SLOT, 'slot2': LUCAS_SLOT_2}
+Z_PAGES_SLOT1 = {'slot1': VMM, 'slot1b': VMM, 'slot1c': VMM}
+Z_CAPTURE = {'slot0': LUCAS_SLOT, 'slot2': LUCAS_SLOT_2}
+MEDIATORS = {'mercury_gate', 'sotsh_orch', Z_CORE}
 OPERATOR_CLIENTS = {'sotos_term', 'sot_launcher', 'mercury_ui'}
 SOTBOX_CLIENTS = {LUCAS_SLOT, VMM, LUCAS_SLOT_2}
 # Lo que mercury/gate/gate.c da por cierto del SDF: canal y símbolo de cada slot.
@@ -135,9 +146,9 @@ GATE_SLOTS = {LUCAS_SLOT: ('3', 'slot0_vaddr', 'mr_stream_gate_slot0_a2b'),
 TWINS = {LUCAS_SLOT: ('twin_slot_0', 'twinbox_0', ('3', '4'), ('twin_stream_vaddr', 'twin_ctl_vaddr'), 'twin0'),
          LUCAS_SLOT_2: ('twin_slot_2', 'twinbox_2', ('7', '8'), ('twin2_stream_vaddr', 'twin2_ctl_vaddr'), 'twin2'),
          LUCAS_SLOT_3: ('twin_slot_3', 'twinbox_3', ('9', '10'), ('twin3_stream_vaddr', 'twin3_ctl_vaddr'), 'twin3')}
-GATE_OBSERVERS = {'mercury_shadow': '2', 'compositor': '5', 'mercury_ui': '6'}
+GATE_OBSERVERS = {'mercury_shadow': '2', Z_CORE: '5', 'mercury_ui': '6'}
 # Canales del VMM (execution/sothyper/vmm.c).
-VMM_CHANNELS = {'mercury_gate': '1', 'sotsh_orch': '2', 'compositor': '3'}
+VMM_CHANNELS = {'mercury_gate': '1', 'sotsh_orch': '2', Z_CORE: '3'}
 # Regiones y drivers de pantalla y entrada.
 DESKTOP_DEVICES = ('mr_fb_scanout', 'mr_input_', 'mr_gpu_', 'mmio_virtio_input', 'mmio_virtio_gpu')
 DESKTOP_DRIVERS = {'virtio_input_drv', 'virtio_gpu_drv'}
@@ -152,7 +163,7 @@ SOTFS_STACK = 0x10000       # PD_STACK de tests/host/store_test.c: la pila contr
 SOTFS_PEERS = {BLK_DRV, 'mercury_gate', 'sotsh_orch'}
 # Quiénes jamás pueden tener camino al driver del disco si no es a través de sotfs: todo lo
 # que corre o aloja código no confiable, el lado de la red y el escritorio.
-NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'twin_slot_2', 'twin_slot_3', 'net_stack', 'compositor'}
+NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'twin_slot_2', 'twin_slot_3', 'net_stack', Z_CORE}
 # Lo que cada PD mapea del disco, con sus permisos. Nada más puede mapear estas regiones.
 DISK_REGIONS = {
     'mmio_virtio_blk': {BLK_DRV: 'rw'},
@@ -192,9 +203,10 @@ STORAGE_MUTANTS = tuple(range(59, 63))
 SLOT3_MUTANTS = tuple(range(63, 69))
 SLOT4_MUTANTS = tuple(range(69, 75))
 DISPLAY_MUTANTS = tuple(range(75, 79))
+Z_MUTANTS = tuple(range(79, 96))
 SLOT1_SHM = ('mr_wl_slot1_shm', 'mr_wl_slot1b_shm', 'mr_wl_slot1c_shm')
-MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS
-NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35}
+MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS + Z_MUTANTS
+NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35, 95}
 RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS + DISPLAY_MUTANTS) + tuple(range(101, 106))
 NANO_MUTANTS = tuple(range(1, 13))
 
@@ -225,7 +237,7 @@ class Desktop:
         self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if not any(tag in mr for tag in absent_tags)}
         # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 130
         # con los cinco slots; 17 de esas son del slot 1 y 8 del slot 4.
-        self.contract_regions = 105 + (27 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
+        self.contract_regions = 120 + (33 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
         self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if not any(tag in pair[1] for tag in absent_tags))
 
     def layout_defs(self):
@@ -478,9 +490,9 @@ def load(mutant=0, p=None):
     elif mutant == 2:    # canal directo de net_stack al slot 0
         add_channel(root, 'net_stack', LUCAS_SLOT)
     elif mutant == 3:    # el compositor puede escribir el buffer de un cliente
-        set_perms(root, 'compositor', 'mr_wl_slot1_shm', 'rw')
+        set_perms(root, Z_CORE, 'mr_wl_slot1_shm', 'rw')
     elif mutant == 4:    # el sotBox recibe un canal propio
-        add_channel(root, 'sotbox_0', 'compositor', '1', '30')
+        add_channel(root, 'sotbox_0', Z_CORE, '1', '30')
     elif mutant == 5:    # un sotBox ve el framebuffer
         add_map(root, 'sotbox_0', 'mr_fb_scanout', 'r')
     elif mutant == 6:    # doble escritor: el consumidor de un anillo también puede escribir los datos
@@ -510,8 +522,8 @@ def load(mutant=0, p=None):
     elif mutant == 18:   # el VMM llega al compositor por un canal de operador: su ventana tendría marco de operador
         for ch in root.findall('channel'):
             ends = {e.get('pd'): e for e in ch.findall('end')}
-            if VMM in ends and 'compositor' in ends:
-                ends['compositor'].set('id', '13')
+            if VMM in ends and Z_CORE in ends:
+                ends[Z_CORE].set('id', '13')
     elif mutant == 19:   # el gate pierde el canal hacia mercury-ui pero sigue creyendo que tiene observadores
         for ch in root.findall('channel'):
             if {e.get('pd') for e in ch.findall('end')} == {'mercury_gate', 'mercury_ui'}:
@@ -526,7 +538,7 @@ def load(mutant=0, p=None):
     elif mutant == 23:   # net_stack puede encolar pedidos de bloques
         add_map(root, 'net_stack', 'mr_blkq_req', 'rw', '0x44000000')
     elif mutant == 24:   # el compositor mapea los registros del disco
-        add_map(root, 'compositor', 'mmio_virtio_blk', 'rw', '0x47000000')
+        add_map(root, Z_CORE, 'mmio_virtio_blk', 'rw', '0x47000000')
     elif mutant == 25:   # el gemelo de Shadow Twin recibe un canal hacia sotfs
         add_channel(root, 'twin_slot_0', SOTFS)
     elif mutant == 26:   # mercury_shadow lee el anillo de evidencia: un camino propio hacia sotfs
@@ -553,7 +565,7 @@ def load(mutant=0, p=None):
     elif mutant == 35:   # la VM recibe el disco físico
         add_map(root, VM, 'mmio_virtio_blk', 'rw', '0x0a002000')
     elif mutant == 36:   # una región que no es de ningún contrato sot gana un segundo escritor
-        set_perms(root, 'compositor', 'mr_gpu_drv_data', 'rw')
+        set_perms(root, Z_CORE, 'mr_gpu_drv_data', 'rw')
     # ---- v0.4: el slot 2 (DNP3) y el gemelo de cada slot auditado ----
     elif mutant == 37:   # el slot 2 lee las cápsulas del slot 0
         add_map(root, LUCAS_SLOT_2, 'mr_stream_gate_slot0_a2b', 'r', '0x41000000')
@@ -573,7 +585,7 @@ def load(mutant=0, p=None):
         retarget_channel(root, 'mercury_shadow', 'twin_slot_2', '7', '3')
         retarget_channel(root, 'mercury_shadow', 'twin_slot_0', '3', '7')
     elif mutant == 45:   # el slot 2 llega al compositor por un canal de operador
-        retarget_channel(root, 'compositor', LUCAS_SLOT_2, '22', '14')
+        retarget_channel(root, Z_CORE, LUCAS_SLOT_2, '22', '14')
     elif mutant == 46:   # doble escritor: el slot 2 puede escribir las cápsulas que le manda el gate
         set_perms(root, LUCAS_SLOT_2, 'mr_stream_gate_slot2_a2b', 'rw')
     elif mutant == 47:   # el sotBox del gemelo del slot 2 recibe un canal
@@ -583,7 +595,7 @@ def load(mutant=0, p=None):
     elif mutant == 49:   # el gemelo del slot 2 comparte la memoria de su invitado con el slot real
         add_map(root, 'twin_slot_2', 'mr_slot2_guest', 'rw', '0x62000000')
     elif mutant == 50:   # el gemelo del slot 2 recibe un canal hacia el compositor: tendría ventana
-        add_channel(root, 'twin_slot_2', 'compositor', '2', '23')
+        add_channel(root, 'twin_slot_2', Z_CORE, '2', '23')
     # ---- v0.5: la placa. Valen para las dos; las direcciones salen del SDF de cada una. ----
     elif mutant == 51:   # el driver de red escucha el IRQ del transporte del disco
         irq_of(root, 'virtio_net_drv').set('irq', irq_of(root, BLK_DRV).get('irq'))
@@ -613,7 +625,7 @@ def load(mutant=0, p=None):
         del node(root, SOTFS).attrib['stack_size']
     # ---- v0.8: el slot 3 (RESP), que no tiene ventana, y su gemelo ----
     elif mutant == 63:   # el slot 3 recibe un canal hacia el compositor: tendría ventana sin que nadie lo haya previsto
-        add_channel(root, LUCAS_SLOT_3, 'compositor', '2', '23')
+        add_channel(root, LUCAS_SLOT_3, Z_CORE, '2', '23')
     elif mutant == 64:   # el slot 3 lee las cápsulas del slot 2
         add_map(root, LUCAS_SLOT_3, 'mr_stream_gate_slot2_a2b', 'r', '0x41000000')
     elif mutant == 65:   # doble escritor: el slot 3 puede escribir las cápsulas que le manda el gate
@@ -640,13 +652,51 @@ def load(mutant=0, p=None):
         add_map(root, 'sotbox_4', 'mr_slot3_guest', 'r', '0x41000000')
     # ---- v0.9: los tres clientes Wayland del slot 1 ----
     elif mutant == 75:   # el compositor puede escribir los pixeles del segundo cliente
-        set_perms(root, 'compositor', 'mr_wl_slot1b_shm', 'rw')
+        set_perms(root, Z_CORE, 'mr_wl_slot1b_shm', 'rw')
     elif mutant == 76:   # la VM mapea los del tercero: se saltea el tunel y la copia del puente
         add_map(root, VM, 'mr_wl_slot1c_shm', 'rw', '0x70000000')
     elif mutant == 77:   # otro slot lee lo que muestra el segundo
         add_map(root, LUCAS_SLOT, 'mr_wl_slot1b_shm', 'r', '0x71000000')
     elif mutant == 78:   # el segundo y el primero escriben la misma region de pixeles
         next(m for m in node(root, VMM).findall('map') if m.get('mr') == 'mr_wl_slot1b_shm').set('mr', 'mr_wl_slot1_shm')
+    # ---- v1.1: Z Server ----
+    elif mutant == 79:   # la politica ve los pixeles de la terminal del operador
+        add_map(root, Z_WM, 'mr_wl_term_shm', 'r', '0x41000000')
+    elif mutant == 80:   # la politica ve la pantalla
+        add_map(root, Z_WM, 'mr_fb_scanout', 'r', '0x42000000')
+    elif mutant == 81:   # la politica ve las teclas
+        add_map(root, Z_WM, 'mr_input_ev_ring', 'r', '0x43000000')
+    elif mutant == 82:   # la politica habla con el driver de entrada
+        add_channel(root, Z_WM, 'virtio_input_drv', '2', '7')
+    elif mutant == 83:   # la politica lee la descripcion de superficie de un slot
+        add_map(root, Z_WM, 'mr_z_slot0_surf', 'r', '0x44000000')
+    elif mutant == 84:   # la politica lee una captura de pantalla
+        add_map(root, Z_WM, 'mr_z_slot2_cap', 'r', '0x48000000')
+    elif mutant == 85:   # la escena tiene dos escritores: z-core tambien
+        set_perms(root, Z_CORE, 'mr_z_wm_scene', 'rw')
+    elif mutant == 86:   # los eventos tienen dos escritores: z-wm tambien
+        set_perms(root, Z_WM, 'mr_z_wm_events', 'rw')
+    elif mutant == 87:   # un slot ve los pixeles de la terminal del operador
+        add_map(root, LUCAS_SLOT, 'mr_wl_term_shm', 'r', '0x7e000000')
+    elif mutant == 88:   # un slot lee la captura que se le armo a otro
+        add_map(root, LUCAS_SLOT_2, 'mr_z_slot0_cap', 'r', '0x7e000000')
+    elif mutant == 89:   # un cliente escribe la pagina donde contesta z-core
+        set_perms(root, LUCAS_SLOT, 'mr_z_slot0_done', 'rw')
+    elif mutant == 90:   # z-core escribe la pagina donde el cliente describe sus superficies
+        set_perms(root, Z_CORE, 'mr_z_term_surf', 'rw')
+    elif mutant == 91:   # la politica tiene mas prioridad que el mecanismo: si gira, lo frena
+        node(root, Z_WM).set('priority', '201')
+    elif mutant == 92:   # la politica no es hija de z-core: nadie recibe su falta ni la puede reiniciar
+        wm = node(root, Z_WM)
+        node(root, Z_CORE).remove(wm)
+        del wm.attrib['id']
+        root.append(wm)
+    elif mutant == 93:   # la politica recibe una interrupcion de un dispositivo
+        ET.SubElement(node(root, Z_WM), 'irq', irq='40', id='7')
+    elif mutant == 94:   # el tic del watchdog ve la escena
+        add_map(root, Z_TICK, 'mr_z_wm_scene', 'r', '0x40000000')
+    elif mutant == 95:   # el VMM escribe la pagina donde z-core le contesta a su segundo cliente
+        set_perms(root, VMM, 'mr_z_slot1b_done', 'rw')
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
     elif mutant == 101:  # el gate mapea los anillos del slot 1, que acá no existe: lo daría por presente
         for suffix in ('a2b', 'a2b_ack', 'b2a', 'b2a_ack'):
@@ -695,13 +745,13 @@ def check(root, p=None):
         expect(slot in with_gate, f'I2-control: {slot} no es alcanzable ni siquiera a traves de mercury_gate')
 
     # I3. El framebuffer es solo del compositor; teclado y puntero, solo del driver y el compositor.
-    expect(set(users(maps, 'mr_fb_scanout')) == {'compositor'}, 'I3: mr_fb_scanout no es exclusivo del compositor')
+    expect(set(users(maps, 'mr_fb_scanout')) == {Z_CORE}, 'I3: mr_fb_scanout no es exclusivo del compositor')
     for mr in ('mr_input_ev_ring', 'mr_input_ev_ring_ack'):
-        expect(set(users(maps, mr)) == {'virtio_input_drv', 'compositor'}, f'I3: {mr} lo ve alguien mas que el driver y el compositor')
-    expect(adj['virtio_input_drv'] == {'compositor'}, f"I3: virtio_input_drv esta conectado a {sorted(adj['virtio_input_drv'])}")
+        expect(set(users(maps, mr)) == {'virtio_input_drv', Z_CORE}, f'I3: {mr} lo ve alguien mas que el driver y el compositor')
+    expect(adj['virtio_input_drv'] == {Z_CORE}, f"I3: virtio_input_drv esta conectado a {sorted(adj['virtio_input_drv'])}")
 
     # I4. El compositor no puede escribir los buffers de sus clientes.
-    for mr, perms in maps['compositor'].items():
+    for mr, perms in maps[Z_CORE].items():
         if mr.startswith('mr_wl_') and mr.endswith('_shm'):
             expect(perms == 'r', f'I4: el compositor mapea {mr} con {perms}')
 
@@ -727,11 +777,11 @@ def check(root, p=None):
 
     # I9. Los píxeles de un slot solo salen por la copia del puente: su región shm la mapean
     # exactamente quien aloja el puente (rw) y el compositor (r). El invitado no.
-    expect(users(maps, 'mr_wl_slot0_shm') == {LUCAS_SLOT: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot0_shm: {users(maps, 'mr_wl_slot0_shm')}")
+    expect(users(maps, 'mr_wl_slot0_shm') == {LUCAS_SLOT: 'rw', Z_CORE: 'r'}, f"I9: mr_wl_slot0_shm: {users(maps, 'mr_wl_slot0_shm')}")
     if p.has_slot1:
         for shm in SLOT1_SHM:           # una por cliente Wayland del invitado, y ninguna sirve para dos
-            expect(users(maps, shm) == {VMM: 'rw', 'compositor': 'r'}, f'I9: {shm}: {users(maps, shm)}')
-    expect(users(maps, 'mr_wl_slot2_shm') == {LUCAS_SLOT_2: 'rw', 'compositor': 'r'}, f"I9: mr_wl_slot2_shm: {users(maps, 'mr_wl_slot2_shm')}")
+            expect(users(maps, shm) == {VMM: 'rw', Z_CORE: 'r'}, f'I9: {shm}: {users(maps, shm)}')
+    expect(users(maps, 'mr_wl_slot2_shm') == {LUCAS_SLOT_2: 'rw', Z_CORE: 'r'}, f"I9: mr_wl_slot2_shm: {users(maps, 'mr_wl_slot2_shm')}")
 
     # I10. Ningún par de slots tiene camino directo: ni región ni canal en común, y todo camino
     # entre ellos pasa por el gate, por el operador o por el compositor.
@@ -747,7 +797,7 @@ def check(root, p=None):
                    f'I10: hay un camino de {host_a} a {sorted(around & side_b)} que no pasa por {sorted(MEDIATORS)}')
             # El compositor es vecino solo de los que tienen ventana.
             both_windowed = {host_a, host_b} <= p.sotbox_clients
-            expect(adj[host_a] & adj[host_b] == (MEDIATORS if both_windowed else MEDIATORS - {'compositor'}),
+            expect(adj[host_a] & adj[host_b] == (MEDIATORS if both_windowed else MEDIATORS - {Z_CORE}),
                    f'I10: vecinos comunes de {host_a} y {host_b}: {sorted(adj[host_a] & adj[host_b])}')
 
     # I11. Ningún slot ni invitado toca teclado, puntero ni pantalla: ni sus regiones ni sus drivers.
@@ -770,10 +820,10 @@ def check(root, p=None):
 
     # I13. La identidad de un cliente ante el compositor es su canal: operador 10..19, sotBox 20..29.
     for client in sorted(OPERATOR_CLIENTS | p.sotbox_clients):
-        got = channel_id(root, 'compositor', client)
+        got = channel_id(root, Z_CORE, client)
         lo, hi = (10, 19) if client in OPERATOR_CLIENTS else (20, 29)
         expect(got is not None and lo <= int(got) <= hi, f'I13: {client} llega al compositor por el canal {got}, fuera de {lo}..{hi}')
-    windows = {pd for pd in maps if any(mr.startswith('mr_wl_') for mr in maps[pd])} - {'compositor'}
+    windows = {pd for pd in maps if any(mr.startswith('mr_wl_') for mr in maps[pd])} - {Z_CORE}
     expect(windows == OPERATOR_CLIENTS | p.sotbox_clients, f'I13: clientes del compositor no previstos: {sorted(windows)}')
 
     # I14. El SDF coincide con la tabla de slots de mercury_gate, y con lo que supone de sotfs.
@@ -845,6 +895,46 @@ def check(root, p=None):
     expect(0 < int(fs.get('budget', '0')) < int(fs.get('period', '0')),
            f"I20: {SOTFS} tiene budget {fs.get('budget')} y period {fs.get('period')}")
     expect(int(fs.get('stack_size', '0'), 16) >= SOTFS_STACK, f"I20: la pila de {SOTFS} es {fs.get('stack_size')}, menos de {SOTFS_STACK:#x}")
+
+    # I21. Z Server (v1.1): la política no ve ni un píxel ni una tecla, y el mecanismo no depende
+    # de ella. z-wm mapea su anillo de eventos (que lee), su página de consumidor y su escena (que
+    # escribe), y nada más; su único vecino es z-core; no tiene interrupciones. Es hijo de z-core
+    # (que así recibe sus faltas y lo puede reiniciar), con menos prioridad (aunque gire sin parar
+    # no lo frena) y con un presupuesto menor que su período. El tic de su watchdog no ve nada.
+    wm, core = node(root, Z_WM), node(root, Z_CORE)
+    expect(dict(maps[Z_WM]) == {'mr_z_wm_events': 'r', 'mr_z_wm_events_ack': 'rw', 'mr_z_wm_scene': 'rw'}, f'I21: {Z_WM} mapea {dict(maps[Z_WM])}')
+    expect(adj[Z_WM] == {Z_CORE}, f'I21: vecinos de {Z_WM}: {sorted(adj[Z_WM])}')
+    expect(not wm.findall('irq'), f'I21: {Z_WM} tiene una interrupcion')
+    expect(users(maps, 'mr_z_wm_events') == {Z_CORE: 'rw', Z_WM: 'r'} and users(maps, 'mr_z_wm_scene') == {Z_WM: 'rw', Z_CORE: 'r'},
+           f"I21: eventos {users(maps, 'mr_z_wm_events')}, escena {users(maps, 'mr_z_wm_scene')}")
+    for mr in regions:          # dicho además región por región: ni píxeles, ni pantalla, ni entrada, ni video
+        if mr.endswith(('_shm', '_cap')) or mr.startswith(('mr_fb_', 'mr_input_', 'mr_gpu_', 'mmio_')):
+            expect(Z_WM not in users(maps, mr), f'I21: {Z_WM} mapea {mr}')
+    expect(any(child is wm for child in core.findall('protection_domain')), f'I21: {Z_WM} no es hijo de {Z_CORE}: nadie lo puede reiniciar')
+    expect(int(wm.get('priority')) < int(core.get('priority')), f"I21: {Z_WM} tiene prioridad {wm.get('priority')}, no menos que {Z_CORE}")
+    expect(0 < int(wm.get('budget', '0')) < int(wm.get('period', '0')), f"I21: {Z_WM} tiene budget {wm.get('budget')} y period {wm.get('period')}")
+    expect((channel_id(root, Z_CORE, Z_WM), channel_id(root, Z_WM, Z_CORE)) == ('5', '1'), 'I21: el canal entre z_core y z_wm no es el que usan')
+    expect(not maps.get(Z_TICK) and adj[Z_TICK] == {Z_CORE} and not node(root, Z_TICK).findall('irq')
+           and channel_id(root, Z_CORE, Z_TICK) == '6', f'I21: {Z_TICK} mapea {dict(maps.get(Z_TICK, {}))}, vecinos {sorted(adj[Z_TICK])}')
+
+    # I22. Ningún cliente comparte píxeles con otro (v1.1). Cada región de píxeles la escribe su
+    # cliente y la lee z-core, y nadie más la mapea; las de captura, al revés; y de las dos páginas
+    # de sot/zsurface.h, la del cliente la escribe el cliente y la de z-core, z-core.
+    pages = dict(Z_PAGES, **(Z_PAGES_SLOT1 if p.has_slot1 else {}))
+    for mr in sorted(regions):
+        if mr.startswith('mr_wl_') and mr.endswith('_shm'):
+            seen = users(maps, mr)
+            writers = [pd for pd, perms in seen.items() if 'w' in perms]
+            expect(len(seen) == 2 and seen.get(Z_CORE) == 'r' and len(writers) == 1, f'I22: {mr}: {seen}')
+    for tag, client in sorted(pages.items()):
+        expect(users(maps, f'mr_z_{tag}_surf') == {client: 'rw', Z_CORE: 'r'}, f"I22: mr_z_{tag}_surf: {users(maps, f'mr_z_{tag}_surf')}")
+        expect(users(maps, f'mr_z_{tag}_done') == {Z_CORE: 'rw', client: 'r'}, f"I22: mr_z_{tag}_done: {users(maps, f'mr_z_{tag}_done')}")
+        expect(f'mr_wl_{tag}_shm' in maps[client], f'I22-control: {client} no tiene la region de pixeles de {tag}')
+    for tag, client in sorted(Z_CAPTURE.items()):
+        expect(users(maps, f'mr_z_{tag}_cap') == {Z_CORE: 'rw', client: 'r'}, f"I22: mr_z_{tag}_cap: {users(maps, f'mr_z_{tag}_cap')}")
+    known = ({'mr_z_wm_events', 'mr_z_wm_events_ack', 'mr_z_wm_scene'} | {f'mr_z_{t}_cap' for t in Z_CAPTURE}
+             | {f'mr_z_{t}_{kind}' for t in pages for kind in ('surf', 'done')})
+    expect({mr for mr in regions if mr.startswith('mr_z_')} == known, 'I22: hay regiones de Z Server que nadie previo')
 
     # I19. Shadow Twin. Cada slot auditado tiene su gemelo; mercury_shadow lo ve por los canales
     # y símbolos que usa shadow.c; y un gemelo no tiene más mundo que mercury_shadow y su sotBox.
@@ -1181,6 +1271,8 @@ LAYOUT_PAIRS = (
     ('L_WL_SHM_SIZE', 'mr_wl_slot1_shm', 'size'), ('L_WL_SHM_SIZE', 'mr_wl_term_shm', 'size'),
     ('L_WL_RING', 'mr_wl_slot1b_ctrl_a2b', 'size'), ('L_WL_RING', 'mr_wl_slot1c_ctrl_b2a', 'size'),
     ('L_WL_SHM_SIZE', 'mr_wl_slot1b_shm', 'size'), ('L_WL_SHM_SIZE', 'mr_wl_slot1c_shm', 'size'),
+    ('L_Z_PAGE', 'mr_z_term_surf', 'size'), ('L_Z_PAGE', 'mr_z_slot0_done', 'size'), ('L_Z_PAGE', 'mr_z_wm_scene', 'size'),
+    ('L_Z_CAP_SIZE', 'mr_z_slot0_cap', 'size'), ('L_Z_CAP_SIZE', 'mr_z_slot2_cap', 'size'), ('L_Z_WM_RING', 'mr_z_wm_events', 'size'),
     ('L_PTY_RING', 'mr_pty_term_shell_a2b', 'size'), ('L_INPUT_RING', 'mr_input_ev_ring', 'size'),
     ('L_TAP_RING', 'mr_shadow_tap', 'size'), ('L_EVENTS_SIZE', 'mr_merc_events', 'size'),
     ('L_FB_SIZE', 'mr_fb_scanout', 'size'),
@@ -1288,7 +1380,7 @@ def nano_check(root):
     for name in sorted(NET_PIPELINE):
         expect(pd_signature(root, name) == pd_signature(desktop, name), f'N7: {name} difiere de clementina.system')
     for name in (VMM, VM):
-        skip = ('mr_wl_', 'compositor')
+        skip = ('mr_wl_', 'mr_z_', Z_CORE)
         expect(pd_signature(root, name, skip) == pd_signature(desktop, name, skip), f'N7: {name} difiere de clementina.system')
 
     # N8. El gate es el del escritorio con los slots 0 y 2 ausentes y sin observadores: de esas
@@ -1348,12 +1440,12 @@ def main():
             profile.board_name, ' y contra el del %s de este host' % profile.board['QEMU'] if isinstance(live, DeviceTree)
             else '; contra el de QEMU: OMITIDA (%s)' % live))
     failed = run('el escritorio', lambda root: check(root, aarch64), lambda n=0: load(n, aarch64), MUTANTS,
-                 'check_sdf: ok, escritorio unificado en qemu_virt_aarch64 (20 invariantes, 3 de placa, %d constantes de layout y '
+                 'check_sdf: ok, escritorio unificado en qemu_virt_aarch64 (22 invariantes, 3 de placa, %d constantes de layout y '
                  'device tree, ' % len(aarch64.layout_pairs) + '%d de %d mutantes detectados)')
     failed = failed or run('el perfil nanoVM', nano_check, nano_load, NANO_MUTANTS,
                            'check_sdf: ok, perfil nanoVM (9 invariantes, layout y device tree, %d de %d mutantes detectados)')
     return failed or run('el escritorio en RISC-V', lambda root: check(root, riscv64), lambda n=0: load(n, riscv64), RISCV_MUTANTS,
-                         'check_sdf: ok, escritorio sin slot 1 en qemu_virt_riscv64 (20 invariantes, R1 y R2, 3 de placa, %d constantes '
+                         'check_sdf: ok, escritorio sin slot 1 en qemu_virt_riscv64 (22 invariantes, R1 y R2, 3 de placa, %d constantes '
                          'de layout y device tree, ' % len(riscv64.layout_pairs) + '%d de %d mutantes detectados)')
 
 

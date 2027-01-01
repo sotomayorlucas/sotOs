@@ -16,6 +16,8 @@
 | **v0.8** | Contratos con estado (P-13) y un tercer protocolo (RESP) | hecha, con lo que quedó afuera anotado abajo |
 | **v0.9** | Compatibilidad y escritorio: dAVE, programas de Linux de verdad, evidencia firmada | hecha, con lo que quedó afuera anotado abajo |
 | **v1.0 Clementina** | Cierre: contratos congelados, estrés, auditoría y la tabla de qué está verificado | hecha |
+| **v1.1** | Z Server: el mecanismo gráfico (`z_core`) separado de la política (`z_wm`) | hecha |
+| **v1.2** | Perfiles: hardening sin maquillaje, deception creíble solo en los slots señuelo | pendiente |
 
 ## Qué contiene cada una
 
@@ -240,6 +242,15 @@ la matriz de qué corre en cada arquitectura; el estrés de reinicios de sotHype
 fuzzing de la etapa de enlace de DNP3 (`make stress`); y la tabla de qué tiene prueba
 formal, qué verificación acotada y qué solo pruebas
 ([ARCHITECTURE.md](ARCHITECTURE.md), sección 6).
+
+**v1.1 · Z Server.** Lo que entró (v1.1.0): el compositor partido en `z_core` y
+`z_wm`, que no ve píxeles y se puede reiniciar con el escritorio en uso;
+`z_surface_ctrl_t`, con su validación verificada contra una página que cambia en
+cada lectura; captura señuelo y portapapeles por dominio en `z_core`. Está en
+[userland/zserver/](../userland/zserver/README.md). Lo que quedó afuera **a
+propósito**: sacar el protocolo Wayland de `z_core` (rompía un contrato
+congelado). Lo que quedó afuera **porque no hay con qué**: cotas grandes en la
+verificación de la escena.
 
 **Lo que sigue después de 1.0**, sin fecha y en el orden en que más cambiaría lo que
 se puede afirmar:

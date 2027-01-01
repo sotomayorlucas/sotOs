@@ -66,7 +66,7 @@ TPCFLAGS := $(ARCH_CFLAGS) -ffreestanding -fno-stack-protector -g -O2 -Wall \
 LDFLAGS := -L$(BOARD_DIR)/lib
 LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --end-group
 
-IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf compositor.elf sotos_term.elf sotsh_orch.elf \
+IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf z_core.elf z_wm.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
           lucas_slot3.elf twin_slot3.elf \
@@ -111,9 +111,9 @@ $(B)/compat/sddf/virtio/virtio.h:
 	@mkdir -p $(dir $@)
 	$(Q)git -C $(SDDF) show '$(SDDF_VIRTIO_H_REV):include/sddf/virtio/virtio.h' > $@
 	$(Q)echo '#include <sddf/virtio/queue.h>' > $(dir $@)virtio_queue.h
-$(O)/sddf_gpu_virtio.o: $(SDDF)/drivers/gpu/virtio/gpu.c userland/compositor/gpu_config.h $(B)/compat/sddf/virtio/virtio.h
+$(O)/sddf_gpu_virtio.o: $(SDDF)/drivers/gpu/virtio/gpu.c userland/zserver/gpu_config.h $(B)/compat/sddf/virtio/virtio.h
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) $(TPCFLAGS) $(GPU_DRV_CFLAGS) -I$(B)/compat -Iuserland/compositor -I$(SDDF)/drivers/gpu/virtio -c -o $@ $<
+	$(Q)$(CC) $(TPCFLAGS) $(GPU_DRV_CFLAGS) -I$(B)/compat -Iuserland/zserver -I$(SDDF)/drivers/gpu/virtio -c -o $@ $<
 
 # ---- regla genérica para fuentes propias ----
 $(O)/%.o: %.c
@@ -138,8 +138,18 @@ $(B)/virtio_gpu_drv.elf: $(O)/sddf_gpu_virtio.o $(if $(GPU_REGS_FROM_BUILD),$(O)
                          $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
-COMP_OBJ := $(patsubst %,$(O)/userland/compositor/%.o,main gpu_backend scene decor wl_server)
-$(B)/compositor.elf: $(COMP_OBJ) $(B)/libsddf_util_debug.a
+# Z Server (v1.1): z-core, el mecanismo, y z-wm, la política. z-wm es hijo de z-core, que lo
+# reinicia por su punto de entrada: sale de su ELF, y por eso z-core se compila después.
+ZWM_OBJ := $(patsubst %,$(O)/userland/zserver/%.o,wm_main wm scene)
+$(B)/z_wm.elf: $(ZWM_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(B)/gen/z_wm_entry.h: $(B)/z_wm.elf
+	@mkdir -p $(dir $@)
+	$(Q)printf '/* Generado del ELF de z-wm: donde arranca. */\n#define Z_WM_ENTRY %sull\n' \
+	    "$$($(GCCBIN)/$(CROSS)readelf -h $< | awk '/Entry point/ { print $$4 }')" > $@
+ZCORE_OBJ := $(patsubst %,$(O)/userland/zserver/%.o,core_main gpu_backend scene decor wl_server zsurface zscene zcapture zclip)
+$(O)/userland/zserver/core_main.o: $(B)/gen/z_wm_entry.h
+$(B)/z_core.elf: $(ZCORE_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 UI_OBJ := $(O)/userland/libsotui/wlc.o $(O)/userland/libsotui/vt.o
@@ -713,6 +723,12 @@ $(B)/guest/dnp3_fuzz.elf: tests/fuzz/dnp3_fuzz.c mercury/dnp3/dnp3_link.c mercur
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_fuzz.o tests/fuzz/dnp3_fuzz.c
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_link.o mercury/dnp3/dnp3_link.c
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(B)/guest/fuzz/dnp3_fuzz.o $(B)/guest/fuzz/dnp3_link.o $(B)/guest/linux_libc.o $(B)/guest/crt0.o -o $@
+# Z Server (v1.1): la lógica pura de z-core y de z-wm, juntas por las estructuras que cruzan entre ellos.
+ZSERVER_PURE := $(patsubst %,userland/zserver/%.c,scene decor wm zscene zsurface zclip zcapture)
+$(B)/host/zserver_test: tests/host/zserver_test.c $(ZSERVER_PURE) $(wildcard userland/zserver/*.h core/ipc_contracts/include/sot/z*.h)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
+	    -o $@ tests/host/zserver_test.c $(ZSERVER_PURE)
 # Las herramientas del host de v0.9: firmar la imagen de un programa y guardarla en un disco apagado.
 $(B)/host/sotimg: tools/sotimg.c mercury/capsules/ed25519.c mercury/capsules/sha256.c core/ipc_contracts/include/sot/image.h $(KEY_H)
 	@mkdir -p $(dir $@)
@@ -752,31 +768,31 @@ $(B)/host/pe_test: tests/host/pe_test.c execution/dave/pe_image.c execution/dave
 $(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
-COMP_PURE := $(patsubst %,userland/compositor/%.c,scene decor wl_server)
-$(B)/host/compositor_test: tests/host/compositor_test.c $(COMP_PURE) $(wildcard userland/compositor/*.h)
+COMP_PURE := $(patsubst %,userland/zserver/%.c,scene decor wl_server)
+$(B)/host/compositor_test: tests/host/compositor_test.c $(COMP_PURE) $(wildcard userland/zserver/*.h)
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/libsotui \
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
 	    -o $@ tests/host/compositor_test.c $(COMP_PURE)
 # El mapa de teclado del puente entra al binario como una cadena generada de su .xkb.
 $(B)/gen/wb_keymap.h: userland/wayland_bridge/keymap.xkb tools/txt2c.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tools/txt2c.py $< $@ wb_keymap_text
-$(B)/host/bridge_test: tests/host/bridge_test.c userland/wayland_bridge/bridge.c userland/compositor/wl_server.c \
-                       userland/wayland_bridge/bridge.h userland/compositor/wl_server.h $(B)/gen/wb_keymap.h
+$(B)/host/bridge_test: tests/host/bridge_test.c userland/wayland_bridge/bridge.c userland/zserver/wl_server.c \
+                       userland/wayland_bridge/bridge.h userland/zserver/wl_server.h $(B)/gen/wb_keymap.h
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/wayland_bridge \
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/wayland_bridge \
 	    -I$(B)/gen -o $@ $(filter %.c,$^)
 # wayland_bridge alojado en un proceso del host, para clientes Wayland reales.
-$(B)/host/bridge_host: tests/host/bridge_host.c userland/wayland_bridge/bridge.c userland/compositor/wl_server.c \
-                       userland/wayland_bridge/bridge.h userland/compositor/wl_server.h $(B)/gen/wb_keymap.h
+$(B)/host/bridge_host: tests/host/bridge_host.c userland/wayland_bridge/bridge.c userland/zserver/wl_server.c \
+                       userland/wayland_bridge/bridge.h userland/zserver/wl_server.h $(B)/gen/wb_keymap.h
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor -Iuserland/wayland_bridge \
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/wayland_bridge \
 	    -I$(B)/gen -o $@ $(filter %.c,$^)
 # El extremo del VMM del túnel Wayland (wl_tunnel.c + bridge.c + wl_server.c) en un proceso del host.
-TUNNEL_HOST_SRC := execution/sothyper/wl_tunnel.c userland/wayland_bridge/bridge.c userland/compositor/wl_server.c
+TUNNEL_HOST_SRC := execution/sothyper/wl_tunnel.c userland/wayland_bridge/bridge.c userland/zserver/wl_server.c
 TUNNEL_HOST_HDR := execution/sothyper/wl_tunnel.h execution/sothyper/wl_tunnel_proto.h userland/wayland_bridge/bridge.h \
-                   userland/compositor/wl_server.h $(B)/gen/wb_keymap.h
-TUNNEL_HOST_CC   = $(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/compositor \
+                   userland/zserver/wl_server.h $(B)/gen/wb_keymap.h
+TUNNEL_HOST_CC   = $(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/zserver \
                    -Iuserland/wayland_bridge -Iexecution/sothyper -I$(B)/gen
 $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST_HDR)
 	@mkdir -p $(dir $@)
@@ -785,7 +801,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).

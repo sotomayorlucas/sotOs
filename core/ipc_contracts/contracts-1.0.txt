@@ -159,16 +159,21 @@ input.h const SOT_BTN_LEFT 272
 input.h const SOT_BTN_RIGHT 273
 input.h const SOT_BTN_MIDDLE 274
 input.h const SOT_KEY_ESC 1
+input.h const SOT_KEY_1 2
 input.h const SOT_KEY_BACKSPACE 14
 input.h const SOT_KEY_TAB 15
 input.h const SOT_KEY_ENTER 28
 input.h const SOT_KEY_LEFTCTRL 29
 input.h const SOT_KEY_LEFTSHIFT 42
+input.h const SOT_KEY_C 46
+input.h const SOT_KEY_V 47
 input.h const SOT_KEY_RIGHTSHIFT 54
 input.h const SOT_KEY_LEFTALT 56
 input.h const SOT_KEY_SPACE 57
 input.h const SOT_KEY_CAPSLOCK 58
 input.h const SOT_KEY_F1 59
+input.h const SOT_KEY_F11 87
+input.h const SOT_KEY_F12 88
 input.h const SOT_KEY_RIGHTCTRL 97
 input.h const SOT_KEY_RIGHTALT 100
 input.h const SOT_KEY_HOME 102
@@ -476,3 +481,186 @@ wl.h const XDG_WM_BASE_EV_PING 0
 wl.h const XDG_TOPLEVEL_SET_MINIMIZED 13
 wl.h const SOT_WL_MSG_MAX 1024
 wl.h const SOT_WL_OBJ_TRANSPORT 0
+zsurface.h struct z_surface_ctrl_t size 64
+zsurface.h struct z_surface_ctrl_t .surface_id at 0
+zsurface.h struct z_surface_ctrl_t .surface_id size 4
+zsurface.h struct z_surface_ctrl_t .num_bufs at 4
+zsurface.h struct z_surface_ctrl_t .num_bufs size 4
+zsurface.h struct z_surface_ctrl_t .buf_offset at 8
+zsurface.h struct z_surface_ctrl_t .buf_offset size 16
+zsurface.h struct z_surface_ctrl_t .width at 24
+zsurface.h struct z_surface_ctrl_t .width size 4
+zsurface.h struct z_surface_ctrl_t .height at 28
+zsurface.h struct z_surface_ctrl_t .height size 4
+zsurface.h struct z_surface_ctrl_t .stride at 32
+zsurface.h struct z_surface_ctrl_t .stride size 4
+zsurface.h struct z_surface_ctrl_t .format at 36
+zsurface.h struct z_surface_ctrl_t .format size 4
+zsurface.h struct z_surface_ctrl_t .active_buf_idx at 40
+zsurface.h struct z_surface_ctrl_t .active_buf_idx size 4
+zsurface.h struct z_surface_ctrl_t .damage_x at 44
+zsurface.h struct z_surface_ctrl_t .damage_x size 4
+zsurface.h struct z_surface_ctrl_t .damage_y at 48
+zsurface.h struct z_surface_ctrl_t .damage_y size 4
+zsurface.h struct z_surface_ctrl_t .damage_w at 52
+zsurface.h struct z_surface_ctrl_t .damage_w size 4
+zsurface.h struct z_surface_ctrl_t .damage_h at 56
+zsurface.h struct z_surface_ctrl_t .damage_h size 4
+zsurface.h struct z_surface_ctrl_t .commit_seq at 60
+zsurface.h struct z_surface_ctrl_t .commit_seq size 4
+zsurface.h struct z_client_ctrl_t size 536
+zsurface.h struct z_client_ctrl_t .magic at 0
+zsurface.h struct z_client_ctrl_t .magic size 4
+zsurface.h struct z_client_ctrl_t .version at 4
+zsurface.h struct z_client_ctrl_t .version size 4
+zsurface.h struct z_client_ctrl_t .surface at 8
+zsurface.h struct z_client_ctrl_t .surface size 256
+zsurface.h struct z_client_ctrl_t .capture_req_seq at 264
+zsurface.h struct z_client_ctrl_t .capture_req_seq size 4
+zsurface.h struct z_client_ctrl_t .clip_offer_seq at 268
+zsurface.h struct z_client_ctrl_t .clip_offer_seq size 4
+zsurface.h struct z_client_ctrl_t .clip_offer_len at 272
+zsurface.h struct z_client_ctrl_t .clip_offer_len size 4
+zsurface.h struct z_client_ctrl_t .clip_req_seq at 276
+zsurface.h struct z_client_ctrl_t .clip_req_seq size 4
+zsurface.h struct z_client_ctrl_t .clip_offer at 280
+zsurface.h struct z_client_ctrl_t .clip_offer size 256
+zsurface.h struct z_surface_done_t size 8
+zsurface.h struct z_surface_done_t .frame_done_seq at 0
+zsurface.h struct z_surface_done_t .frame_done_seq size 4
+zsurface.h struct z_surface_done_t .locked_buf_idx at 4
+zsurface.h struct z_surface_done_t .locked_buf_idx size 4
+zsurface.h struct z_client_done_t size 320
+zsurface.h struct z_client_done_t .magic at 0
+zsurface.h struct z_client_done_t .magic size 4
+zsurface.h struct z_client_done_t .version at 4
+zsurface.h struct z_client_done_t .version size 4
+zsurface.h struct z_client_done_t .surface at 8
+zsurface.h struct z_client_done_t .surface size 32
+zsurface.h struct z_client_done_t .capture_done_seq at 40
+zsurface.h struct z_client_done_t .capture_done_seq size 4
+zsurface.h struct z_client_done_t .capture_width at 44
+zsurface.h struct z_client_done_t .capture_width size 4
+zsurface.h struct z_client_done_t .capture_height at 48
+zsurface.h struct z_client_done_t .capture_height size 4
+zsurface.h struct z_client_done_t .capture_stride at 52
+zsurface.h struct z_client_done_t .capture_stride size 4
+zsurface.h struct z_client_done_t .clip_done_seq at 56
+zsurface.h struct z_client_done_t .clip_done_seq size 4
+zsurface.h struct z_client_done_t .clip_len at 60
+zsurface.h struct z_client_done_t .clip_len size 4
+zsurface.h struct z_client_done_t .clip at 64
+zsurface.h struct z_client_done_t .clip size 256
+zsurface.h const Z_SURFACE_MAGIC 827544154
+zsurface.h const Z_SURFACE_VERSION 1
+zsurface.h const Z_SURFACE_MAX 4
+zsurface.h const Z_SURFACE_BUFS_MAX 4
+zsurface.h const Z_SURFACE_SIDE_MAX 4096
+zsurface.h const Z_CLIP_MAX 256
+zsurface.h const Z_PAGE_BYTES 4096
+zsurface.h const Z_FORMAT_ARGB8888 0
+zsurface.h const Z_FORMAT_XRGB8888 1
+zsurface.h const Z_TRUST_OPERATOR 0
+zsurface.h const Z_TRUST_LUCAS 1
+zsurface.h const Z_TRUST_SOTHYPER 2
+zsurface.h const Z_TRUST_DAVE 3
+zsurface.h const Z_TRUST_DECEPTION 4
+zsurface.h const Z_TRUST_DOMAINS 5
+zwm.h struct z_wm_event_t size 56
+zwm.h struct z_wm_event_t .seq at 0
+zwm.h struct z_wm_event_t .seq size 4
+zwm.h struct z_wm_event_t .epoch at 4
+zwm.h struct z_wm_event_t .epoch size 4
+zwm.h struct z_wm_event_t .type at 8
+zwm.h struct z_wm_event_t .type size 2
+zwm.h struct z_wm_event_t .trust_domain at 10
+zwm.h struct z_wm_event_t .trust_domain size 2
+zwm.h struct z_wm_event_t .gid at 12
+zwm.h struct z_wm_event_t .gid size 4
+zwm.h struct z_wm_event_t .order at 16
+zwm.h struct z_wm_event_t .order size 4
+zwm.h struct z_wm_event_t .a at 20
+zwm.h struct z_wm_event_t .a size 4
+zwm.h struct z_wm_event_t .b at 24
+zwm.h struct z_wm_event_t .b size 4
+zwm.h struct z_wm_event_t .x at 28
+zwm.h struct z_wm_event_t .x size 4
+zwm.h struct z_wm_event_t .y at 32
+zwm.h struct z_wm_event_t .y size 4
+zwm.h struct z_wm_event_t .w at 36
+zwm.h struct z_wm_event_t .w size 4
+zwm.h struct z_wm_event_t .h at 40
+zwm.h struct z_wm_event_t .h size 4
+zwm.h struct z_wm_event_t .z_order at 44
+zwm.h struct z_wm_event_t .z_order size 4
+zwm.h struct z_wm_event_t .flags at 48
+zwm.h struct z_wm_event_t .flags size 4
+zwm.h struct z_wm_event_t .wm_flags at 52
+zwm.h struct z_wm_event_t .wm_flags size 4
+zwm.h struct z_scene_entry_t size 32
+zwm.h struct z_scene_entry_t .gid at 0
+zwm.h struct z_scene_entry_t .gid size 4
+zwm.h struct z_scene_entry_t .x at 4
+zwm.h struct z_scene_entry_t .x size 4
+zwm.h struct z_scene_entry_t .y at 8
+zwm.h struct z_scene_entry_t .y size 4
+zwm.h struct z_scene_entry_t .w at 12
+zwm.h struct z_scene_entry_t .w size 4
+zwm.h struct z_scene_entry_t .h at 16
+zwm.h struct z_scene_entry_t .h size 4
+zwm.h struct z_scene_entry_t .z_order at 20
+zwm.h struct z_scene_entry_t .z_order size 4
+zwm.h struct z_scene_entry_t .flags at 24
+zwm.h struct z_scene_entry_t .flags size 4
+zwm.h struct z_scene_entry_t ._rsvd at 28
+zwm.h struct z_scene_entry_t ._rsvd size 4
+zwm.h struct z_scene_t size 1056
+zwm.h struct z_scene_t .seq at 0
+zwm.h struct z_scene_t .seq size 4
+zwm.h struct z_scene_t .epoch at 4
+zwm.h struct z_scene_t .epoch size 4
+zwm.h struct z_scene_t .acked_event at 8
+zwm.h struct z_scene_t .acked_event size 4
+zwm.h struct z_scene_t .attention_ack at 12
+zwm.h struct z_scene_t .attention_ack size 4
+zwm.h struct z_scene_t .count at 16
+zwm.h struct z_scene_t .count size 4
+zwm.h struct z_scene_t .focus_gid at 20
+zwm.h struct z_scene_t .focus_gid size 4
+zwm.h struct z_scene_t .workspace at 24
+zwm.h struct z_scene_t .workspace size 4
+zwm.h struct z_scene_t ._rsvd at 28
+zwm.h struct z_scene_t ._rsvd size 4
+zwm.h struct z_scene_t .entry at 32
+zwm.h struct z_scene_t .entry size 1024
+zwm.h const Z_EV_RESET 1
+zwm.h const Z_EV_SURFACE 2
+zwm.h const Z_EV_GONE 3
+zwm.h const Z_EV_ROLE 4
+zwm.h const Z_EV_DEAD 5
+zwm.h const Z_EV_PRESS 6
+zwm.h const Z_EV_MOTION 7
+zwm.h const Z_EV_RELEASE 8
+zwm.h const Z_EV_SHORTCUT 9
+zwm.h const Z_EV_PING 10
+zwm.h const Z_EV_TEST 11
+zwm.h const Z_ROLE_TILED 0
+zwm.h const Z_ROLE_FLOATING 1
+zwm.h const Z_ROLE_OVERLAY 2
+zwm.h const Z_ZONE_NONE 0
+zwm.h const Z_ZONE_TITLE 1
+zwm.h const Z_ZONE_BORDER 2
+zwm.h const Z_ZONE_CONTENT 3
+zwm.h const Z_KEY_ATTENTION 1
+zwm.h const Z_KEY_NEXT 2
+zwm.h const Z_KEY_OVERLAY 3
+zwm.h const Z_KEY_WORKSPACE 4
+zwm.h const Z_KEY_SEND 5
+zwm.h const Z_TEST_CRASH 1
+zwm.h const Z_TEST_HANG 2
+zwm.h const Z_SCENE_MAX 32
+zwm.h const Z_WM_RING 12288
+zwm.h const Z_SURF_RESTORE 1
+zwm.h const Z_SURF_FOCUS 2
+zwm.h const Z_WIN_VISIBLE 1
+zwm.h const Z_WIN_WM_MASK 4294967294

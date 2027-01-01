@@ -176,6 +176,7 @@ static void pool_create_buffer(wb_t *b, wb_obj_t *pool_obj, sot_wl_msg_t *m)
     o->w = w;
     o->h = h;
     o->stride = stride;
+    o->format = m->w[7];
     p->buffers++;
     m->w[3] = p->host_base + off;
 }
@@ -281,6 +282,66 @@ static void copy_rect(wb_t *b, const wb_obj_t *buf, int x0, int y0, int x1, int 
 /* wl_surface.commit: si hay un buffer adjunto, sus píxeles cruzan ahora.
  * Un buffer distinto del último confirmado se copia entero (el tramo del host
  * puede tener un cuadro viejo de ese buffer); el mismo, solo lo dañado. */
+/* El lugar de la página de z-core que describe la superficie `id`, o uno libre. */
+static z_surface_ctrl_t *z_place(wb_t *b, uint32_t id)
+{
+    z_surface_ctrl_t *free_place = NULL;
+    if (!b->z) return NULL;
+    for (unsigned i = 0; i < Z_SURFACE_MAX; i++) {
+        z_surface_ctrl_t *e = &b->z->surface[i];
+        if (e->surface_id == id) return e;
+        if (e->surface_id == 0 && !free_place) {
+            free_place = e;
+        }
+    }
+    return free_place;
+}
+
+/* Traduce el buffer confirmado de una superficie a z_surface_ctrl_t: dónde quedó en la
+ * región shm (el tramo de su pool más su offset) y cuánto mide. Un cliente que alterna dos
+ * buffers deja dos lugares y cambia cuál es el activo. `commit_seq` va al final. */
+static void z_publish(wb_t *b, const wb_obj_t *s, const wb_obj_t *buf, int x0, int y0, int x1, int y1)
+{
+    z_surface_ctrl_t *e = z_place(b, s->id);
+    if (!e) return;
+    uint32_t offset = b->pool[buf->pool].host_base + buf->off;
+    bool same = e->surface_id == s->id && e->width == buf->w && e->height == buf->h && e->stride == buf->stride && e->num_bufs >= 1
+                && e->num_bufs <= Z_SURFACE_BUFS_MAX;
+    uint32_t index = 0;
+    uint32_t count = 1;
+    if (same) {
+        count = e->num_bufs;
+        while (index < count && e->buf_offset[index] != offset) {
+            index++;
+        }
+        if (index == count) {                           /* un buffer que todavía no estaba */
+            index = count < Z_SURFACE_BUFS_MAX ? count++ : (e->active_buf_idx + 1u) % Z_SURFACE_BUFS_MAX;
+        }
+    }
+    e->surface_id = s->id;
+    e->buf_offset[index] = offset;
+    e->width = buf->w;
+    e->height = buf->h;
+    e->stride = buf->stride;
+    e->format = buf->format;
+    e->num_bufs = count;
+    e->active_buf_idx = index;
+    e->damage_x = (uint32_t)x0;
+    e->damage_y = (uint32_t)y0;
+    e->damage_w = (uint32_t)(x1 > x0 ? x1 - x0 : 0);
+    e->damage_h = (uint32_t)(y1 > y0 ? y1 - y0 : 0);
+    __atomic_store_n(&e->commit_seq, e->commit_seq + 1u, __ATOMIC_RELEASE);
+}
+
+static void z_forget(wb_t *b, uint32_t id)
+{
+    for (unsigned i = 0; b->z && i < Z_SURFACE_MAX; i++) {
+        if (b->z->surface[i].surface_id == id) {
+            memset(&b->z->surface[i], 0, sizeof b->z->surface[i]);
+        }
+    }
+}
+
 static void surface_commit(wb_t *b, wb_obj_t *s)
 {
     wb_obj_t *buf = obj_find(b, s->attached);
@@ -299,6 +360,7 @@ static void surface_commit(wb_t *b, wb_obj_t *s)
         if (x0 < x1 && y0 < y1) {
             copy_rect(b, buf, x0, y0, x1, y1);
         }
+        z_publish(b, s, buf, x0, y0, x1, y1);           /* después de copiar: lo que se anuncia ya está */
         s->committed = buf->id;
     }
     s->attach_new = false;
@@ -315,6 +377,7 @@ static void on_surface(wb_t *b, wb_obj_t *o, uint32_t op, const sot_wl_msg_t *m)
     } else if (op == WL_SURFACE_COMMIT) {
         surface_commit(b, o);
     } else if (op == WL_SURFACE_DESTROY) {
+        z_forget(b, o->id);
         o->type = T_FREE;
     }
 }
@@ -489,6 +552,15 @@ void wb_init(wb_t *b, void *ctrl, uint32_t ring_bytes, uint8_t *shm, uint32_t sh
     b->ctx = ctx;
 }
 
+void wb_attach_z(wb_t *b, void *surf_page)
+{
+    b->z = surf_page;
+    if (!b->z) return;
+    memset(b->z, 0, sizeof *b->z);
+    b->z->version = Z_SURFACE_VERSION;
+    b->z->magic = Z_SURFACE_MAGIC;
+}
+
 /* Suelta todo lo de la conexión en curso. */
 static void forget_connection(wb_t *b)
 {
@@ -505,6 +577,9 @@ static void forget_connection(wb_t *b)
     }
     memset(b->obj, 0, sizeof b->obj);
     memset(b->pool, 0, sizeof b->pool);
+    if (b->z) {
+        memset(b->z->surface, 0, sizeof b->z->surface);
+    }
     b->in_len = 0;
     b->in_nfds = 0;
     b->out_len = 0;

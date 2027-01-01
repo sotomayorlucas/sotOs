@@ -136,7 +136,7 @@ está en tres lugares que `tests/check_sdf.py` mantiene de acuerdo (I14):
 3. Agregar su fila a `slots[]` en `mercury/gate/gate.c` (con su puerto en
    `layout.h`, su protocolo, su enlace en `LINKS` del `Makefile` y su tabla de
    señuelos en `mercury/gate/decoy_tables.c`), el par en `core/orch/orch.c` y
-   el cliente en `userland/compositor/main.c`. Si es un slot LucAs, una
+   el cliente en `userland/zserver/core_main.c`. Si es un slot LucAs, una
    variante de `lucas.c` en el `Makefile` con su identidad, su contrato y su
    imagen de invitado (como `lucas_slot2.elf`).
 4. `net_stack` escucha en los puertos de `L_SLOT_PORTS`; lwIP tiene que tener

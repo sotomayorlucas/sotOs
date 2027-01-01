@@ -76,7 +76,7 @@ La misión nombraba una carpeta `MercuriOs`; la copia de trabajo se llamaba
 | sotguard, sottrace, anomaly | `src/{sotguard,sottrace,anomaly}` | ~2.400 | ninguno/blando | reloj | **Diferido**; su rol lo cubre el log de eventos de Mercury |
 | procd, sto, mgmtd, sotinit, sotcron | `src/...` | ~6.800 | blando | parcial | **Diferido** |
 | sotshell | `src/sotshell` | 9.258 | blando | no | ver sección 4 |
-| Compositor y canary Wayland | `src/wayland-*` | 1.193 | duro | no | **Reescrito** en `userland/compositor/` |
+| Compositor y canary Wayland | `src/wayland-*` | 1.193 | duro | no | **Reescrito** en `userland/compositor/` (desde v1.1, `userland/zserver/`) |
 | Consola ANSI y fuente | `src/orch/console_fb.c`, `console_font8x8.h` | 431 | ninguno | no | ver sección 4 |
 | persona | `persona/` | 739 | ninguno | contenido | **Diferido** |
 | host (sothostd, SIEM) | `host/` | ~13.000 | ninguno | QEMU/COM | **Diferido** |
@@ -137,7 +137,7 @@ los sanitizadores.
 | `execution/lucas/` | LucAs de sotOs | la idea de atender faltas de syscall en espacio de usuario; 17 llamadas contra ~250, y aarch64. El número se comprueba sobre el binario |
 | `execution/lucas/guest/linux_libc.c` | `kernel/user/c/libc.c` de MercuriOS | la interfaz que espera libmodbus; ahora hace syscalls de Linux reales |
 | `execution/sothyper/vmm.c` | sotHyper de sotOs | el rol; todo el código es otro (libvmm) |
-| `userland/compositor/` | `src/wayland-compositor/` | el formato de cable; el resto es nuevo |
+| `userland/zserver/` (hasta v1.0, `userland/compositor/`) | `src/wayland-compositor/` | el formato de cable; el resto es nuevo |
 | `userland/libsotui/vt.[ch]` | `src/orch/console_fb.c` | el diseño (grilla, salto diferido, pantalla alternativa); con estado en una estructura |
 | `userland/sotsh/main.c`, `core/orch/` | sotshell y orch | el rol de consola de operador; comandos y transporte nuevos |
 
@@ -248,7 +248,7 @@ sotFS dejó esta lista en v0.3: ver 7.6.
 | Almacenamiento | desde v0.3, sotFS: una bitácora con CRC64. Desde v0.6 la bitácora guarda solo los eventos y los `.mrepro` y los blobs viven en sotDB, dentro de `sotfs`: transaccional y con un SHA-256 por página. Faltan: cargar imágenes desde ahí, firmar la raíz y notar un disco vuelto atrás, un `barrier` que el medio cumpla, recuperar espacio (7.6 y 7.9) |
 | Portabilidad | desde v0.5, dos placas de QEMU: `qemu_virt_aarch64` y `qemu_virt_riscv64` (rv64gc), esta sin sotHyper. Ningún hardware real (7.8) |
 | CI | `.github/workflows/ci.yml` está escrito y nunca corrió en GitHub; desde v0.3 cancela la corrida anterior de la misma rama |
-| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/compositor/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/compositor/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` (salvo las cabeceras nuevas de v0.3). En v0.3 se reescribió con el estilo la tabla de conexiones de `drivers/net_stack/net_stack.c`; `core/sotfs/` y lo nuevo de `mercury/gate/` lo cumplen |
+| Estilo | `docs/CODE_STYLE.md` se adoptó a mitad del trabajo. Lo cumplen `mercury/gate/`, `mercury/shadow_twin/`, `execution/lucas/`, `execution/sothyper/`, `userland/mercury-ui/`, `userland/sot-launcher/`, `userland/zserver/`, `userland/wayland_bridge/`, `userland/libsotui/wlc.c`, `drivers/virtio_input/` y `tests/`. Todavía tienen líneas con varias sentencias y funciones largas: `userland/zserver/gpu_backend.c`, `userland/libsotui/vt.c`, `userland/sotsh/main.c` (salvo lo agregado en v0.2), `core/orch/orch.c`, `core/ipc_contracts/include/sot/*.h` (salvo las cabeceras nuevas de v0.3). En v0.3 se reescribió con el estilo la tabla de conexiones de `drivers/net_stack/net_stack.c`; `core/sotfs/` y lo nuevo de `mercury/gate/` lo cumplen |
 
 ### 7.3 Marcas `TODO(clementina)` en el árbol
 
@@ -289,7 +289,7 @@ cada una está en 7.9.
 - `mercury/shadow_twin/shadow.c:64`
 - `mercury/shadow_twin/shadow.c:66`
 - `system/board/qemu_virt_riscv64/board.mk:33`
-- `userland/compositor/wl_server.c:439`
+- `userland/zserver/wl_server.c:439`
 - `userland/libsotui/keymap.h:4`
 - `userland/wayland_bridge/README.md:124`
 - `userland/wayland_bridge/bridge.h:40`
@@ -939,11 +939,57 @@ Lo demás es lo que hace falta para prometer algo sobre él.
 del kernel, corre solo en QEMU, no tiene ancla de hardware y sus claves por
 defecto son públicas. Es un prototipo cuyos contratos dejan de moverse.
 
+### 7.14 v1.1.0: Z Server
+
+**Qué cambió.**
+
+| Antes (v1.0.0) | Ahora |
+|---|---|
+| un PD, `compositor`, hacía todo lo gráfico | dos: `z_core` (compone, valida, entrega la entrada) y `z_wm` (decide dónde va cada ventana y quién tiene el foco, sin ver un píxel), más `z_tick` |
+| el compositor leía la geometría de un buffer de los mensajes del cliente | además la lee, y es la que usa para leer píxeles, de una página que el cliente escribe y que se copia y se valida entera (`sot/zsurface.h`) |
+| si el compositor decidía mal una ventana, no había a quién reiniciar | `z_wm` puede fallar o colgarse: `z_core` sigue componiendo y lo reinicia sin perder ventanas, sesión ni foco |
+| no había captura de pantalla ni portapapeles | los dos, en `z_core`, con política: captura señuelo para quien no es el operador, y portapapeles que no cruza de dominio sin el operador |
+| 33 PDs (30 en RISC-V) | 35 (32) |
+| `check_sdf.py`: 20 invariantes; 78, 57 y 12 defectos plantados | 22; 95, 73 y 12 |
+| CBMC: 595 casos, 35 defectos plantados | 603 y 51 |
+
+**Qué se movió.** `userland/compositor/` es `userland/zserver/`. `main.c` es
+`core_main.c`. La política que estaba en ese archivo (`scene_press`, el mosaico,
+el overlay) la usa ahora `wm.c`, en otro PD; `scene.c` es la misma geometría
+para los dos.
+
+**Qué no cambió.** El protocolo de los clientes por sus anillos (`sot/wl.h`),
+que está congelado: siguen creando su ventana y recibiendo teclas igual. Lo
+nuevo es aditivo: una página más por cliente y por sentido. LucAs sigue en 17
+llamadas (su servidor describe su consola en la página, como los demás), y dAVE
+en 20 funciones. El escritorio se ve igual: `tests/smoke_qemu.py` no cambió sus
+124 comprobaciones.
+
+**Contratos nuevos**, anotados en `contracts-1.0.txt` como agregados:
+`sot/zsurface.h`, `sot/zwm.h`, y seis teclas más en `sot/input.h`.
+
+**Decisiones que conviene conocer.**
+
+- *Se conservó el protocolo Wayland por anillos y se le agregó la página.* Sacar
+  el protocolo de `z_core` habría sido reescribir cada cliente y romper un
+  contrato congelado. El costo: `z_core` sigue teniendo `wl_server.c` adentro.
+- *`z_wm` es hijo de `z_core`.* Es lo que Microkit da para que un PD reciba las
+  faltas de otro y lo reinicie. No hay llamada entre ellos.
+- *El identificador que ve `z_wm` no dice de quién es la ventana, pero su orden
+  sí es fijo*: el mosaico necesita un orden estable y se le da aparte.
+- *La captura deja afuera también a los otros slots*, no solo al operador: un
+  slot no ve los píxeles de otro por ningún camino.
+- *El foco lo decide `z_wm`.* Se pensó dejarlo en `z_core`; es política, y lo que
+  hace falta de él para la seguridad (`Super+Esc`) sí quedó en `z_core`.
+
+**Defecto propio que apareció.** Ninguno en lo que ya había. En lo nuevo, una
+cuenta mal escrita al informar buffers rechazados, que el compilador marcó.
+
 ### 7.5 Cosas que conviene saber antes de confiar en esto
 
 - **Se probó en una sola máquina** (Fedora, QEMU 11.1.4, emulación TCG) el
   2026-12-30, v0.4.0 incluida; v0.5.0 (las dos arquitecturas) entre el
-  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.0.0 (las dos) el 2026-12-31. No hay
+  2026-12-30 y el 2026-12-31; y v0.6.0 a v1.1.0 (las dos) el 2026-12-31. No hay
   hardware real ni otra versión de QEMU.
   Las pruebas en QEMU dependen del tiempo: con la máquina cargada por otros
   procesos algunas comprobaciones fallan y al repetirlas pasan

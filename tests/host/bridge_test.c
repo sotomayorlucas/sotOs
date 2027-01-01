@@ -2,7 +2,7 @@
  * Prueba de host de wayland_bridge.
  *
  * El traductor (userland/wayland_bridge/bridge.c) y el servidor de protocolo
- * del compositor (userland/compositor/wl_server.c) son los reales, unidos por
+ * del compositor (userland/zserver/wl_server.c) son los reales, unidos por
  * un par de anillos de sot/ring.h como en el sistema. La prueba hace de
  * cliente Wayland de socket: escribe los bytes que escribiría en su socket y
  * lee los que leería.

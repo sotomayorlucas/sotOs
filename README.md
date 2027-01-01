@@ -42,7 +42,7 @@ y el `dice:` los pone el compositor.
 
 ## Estado
 
-**v1.0.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
+**v1.1.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
 serie 1 ([hoja de versiones](docs/ROADMAP.md); qué promete no cambiar, en
 [COMPATIBILITY.md](docs/COMPATIBILITY.md)). Corre en QEMU `virt`, en
 dos arquitecturas desde el mismo árbol: aarch64 y, desde v0.5, RISC-V de 64
@@ -99,7 +99,8 @@ make ARCH=riscv64 test                # la misma batería, sobre QEMU RISC-V
 ```
 
 Teclas: **Super+Tab** cambia el foco, **Super+Space** abre el lanzador,
-**Super+Esc** vuelve al operador. Con el puntero: un clic da el foco y trae la
+**Super+Esc** vuelve al operador, **Super+1..4** cambia de escritorio (con Shift,
+manda la ventana), **Super+Enter** autoriza un pegado entre dominios. Con el puntero: un clic da el foco y trae la
 ventana al frente, y la barra de título la arrastra. En `sotsh`: `help`,
 `caps`, `pd`, `slots`, `mercury status`, `mercury attenuate slot1 ro`,
 `mercury attenuate slot2 ro` (en DNP3: solo `READ` y `CONFIRM`),
@@ -158,7 +159,8 @@ third_party/fetch_verify.sh && make verify    # verificación acotada con CBMC y
  pantalla ◄───┘
 ```
 
-33 *protection domains* y una máquina virtual. Ni un sotBox ni la VM tienen
+35 *protection domains* y una máquina virtual (desde v1.1 el compositor del
+dibujo son dos: `z_core` y `z_wm`, [Z Server](userland/zserver/README.md)). Ni un sotBox ni la VM tienen
 canales: uno solo puede hacer llamadas al sistema, que atiende su servidor de
 ABI; la otra solo puede salir a su VMM. Y ni ese servidor ni ese VMM hablan con
 la red si no es a través de `mercury_gate`, que tiene para cada slot un par de
@@ -175,7 +177,7 @@ con la de referencia, PD por PD.
 El dibujo no muestra el slot 3 (`lucas_slot_3` ── `sotbox_3`, RESP, `:6379`) y
 su gemelo, que cuelgan de `mercury_gate` y de `mercury_shadow` igual que los del
 slot 2, ni el slot 4 (`dave_slot_4` ── `sotbox_4`, Windows, `:5030`), que no tiene
-gemelo. En RISC-V es el mismo sistema sin los slots 1 y 4: 30 *protection
+gemelo. En RISC-V es el mismo sistema sin los slots 1 y 4: 32 *protection
 domains* y ninguna máquina virtual.
 
 ## Por dónde entrar

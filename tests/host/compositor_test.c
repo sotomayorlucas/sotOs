@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT
  * Prueba de host del compositor: las tres piezas de lógica pura con las que
- * userland/compositor/main.c arma el escritorio.
+ * userland/zserver/core_main.c arma el escritorio.
  *
  *   scene      a qué le pega un clic, foco, orden de apilado y arrastre
  *   wl_server  el protocolo real, mensaje por mensaje, sobre anillos reales:
