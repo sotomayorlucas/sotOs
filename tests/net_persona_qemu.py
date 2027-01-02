@@ -43,7 +43,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import resp_frames as resp
-from qemu_harness import Qemu, split_pattern
+from qemu_harness import Qemu, split_pattern, without_others
 
 # Un host por clase de slot (system/include/layout.h, L_SLOT_IPS): los de producción comparten una
 # dirección, y cada señuelo tiene la suya.
@@ -298,7 +298,7 @@ def fingerprints(q, wire):
     print('lo que dice net_stack al arrancar')
     # El serie lo comparten todos los PDs: una linea puede venir partida por la de otro.
     serial = q.serial()
-    said = lambda text: split_pattern(text).search(serial) is not None
+    said = lambda text: split_pattern(text).search(serial) is not None or text in without_others(serial, 'net_stack')
     check('anuncia como señuelos el puerto 6379 (linux) y el 5030 (plc), con lo que van a mostrar',
           said('net_stack: escuchando en 10.0.2.16:6379 (senuelo: huella linux, TTL 64, ventana 64240, demora 0 a 3 ms)')
           and said('net_stack: escuchando en 10.0.2.17:5030 (senuelo: huella plc, TTL 30, ventana 8192, demora 8 a 40 ms)'))
