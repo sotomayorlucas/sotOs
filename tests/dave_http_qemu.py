@@ -26,7 +26,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import http_qemu as web
-from qemu_harness import Qemu, lines_of
+from qemu_harness import SLOW, Qemu, lines_of
 from smoke_qemu import READ_0_2, exchange
 
 results = []
@@ -40,7 +40,7 @@ def check(name, cond, detail=''):
 
 
 def until(condition, timeout=20.0):
-    deadline = time.time() + timeout
+    deadline = time.time() + timeout * SLOW
     while time.time() < deadline:
         if condition():
             return True

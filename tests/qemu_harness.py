@@ -67,13 +67,35 @@ def split_pattern(text):
     return re.compile('|'.join(re.escape(text[:k]) + gap + re.escape(text[k:]) for gap in gaps for k in range(1, len(text))))
 
 
+_handed_out = set()
+
+
 def free_port():
-    """Un puerto TCP libre del host (se suelta antes de que QEMU lo tome)."""
-    s = socket.socket()
-    s.bind(('127.0.0.1', 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    """Un puerto TCP libre del host (se suelta antes de que QEMU lo tome), distinto de los que ya se
+    dieron: el sistema puede ofrecer dos veces el mismo, y QEMU no arranca con un puerto repetido."""
+    while True:
+        s = socket.socket()
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        s.close()
+        if port not in _handed_out:
+            _handed_out.add(port)
+            return port
+
+
+KERNEL_NOTICE = re.compile(r'\x1b\[0m\x1b\[1m<<.*?>>\x1b\[0m\n')
+_PD_NAMES = ('mercury_gate', 'mercury_shadow', 'mercury_ui', 'net_stack', 'sotfs', 'sot_trace', 'sot_web', 'z_core', 'z_wm',
+             'lucas', 'twin', 'dave', 'sothyper', 'hostil', 'slot0', 'slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6')
+
+
+def without_others(text, mine):
+    """El serie, sin lo que escribieron los demás: saca los avisos del kernel de depuración y cada renglón
+    entero de otro proceso, empiece donde empiece (también en medio de un renglón de `mine`, que es
+    como queda cuando lo interrumpen). Lo que era de `mine` vuelve a quedar pegado. No inventa texto:
+    solo saca. Es para preguntar "¿dijo esto?", no para medir cuándo."""
+    others = '|'.join(re.escape(n) for n in _PD_NAMES if not n.startswith(mine) and not mine.startswith(n))
+    text = KERNEL_NOTICE.sub('', text.replace('\r', ''))
+    return re.sub(r'(?:%s)\w*(?:: |\|)[^\n]*\n' % others, '', text)
 
 
 DISK_BYTES = 16 * 1024 * 1024
