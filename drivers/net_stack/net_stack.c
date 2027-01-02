@@ -43,6 +43,12 @@
 #include "lwip/tcp.h"
 #include "lwip/prot/tcp.h"
 #include "lwip/pbuf.h"
+#include "lwip/netif.h"
+#include "lwip/etharp.h"
+#include "lwip/prot/ethernet.h"
+#include "lwip/prot/ip4.h"
+#include "lwip/inet_chksum.h"
+#include "netif/ethernet.h"
 #include "layout.h"
 
 __attribute__((__section__(".timer_client_config"))) timer_client_config_t timer_config;
@@ -77,6 +83,7 @@ typedef struct conn {
 
 static const uint16_t service_ports[L_SLOT_COUNT] = L_SLOT_PORTS;
 static const uint8_t service_personas[L_SLOT_COUNT] = L_SLOT_PERSONAS;
+static const char *const service_ips[L_SLOT_COUNT] = L_SLOT_IPS;
 static unsigned held;                       /* respuestas retenidas en este momento, entre todas las conexiones */
 static conn_t conns[L_NET_CONNS];           /* el cupo del puerto p: [p * L_SLOT_CONNS, (p + 1) * L_SLOT_CONNS) */
 static uint64_t refused[L_SLOT_COUNT];      /* conexiones abortadas por cupo lleno, por puerto */
@@ -165,15 +172,15 @@ signed char net_persona_in(struct tcp_pcb *pcb, struct tcp_hdr *hdr, unsigned sh
     return ERR_OK;
 }
 
-/* Una conexión nueva a un puerto señuelo, antes de que lwIP le conteste el SYN: toma el TTL del
- * perfil y se anota qué perfil es y qué ofreció el par. Solo los puertos señuelo tienen esto
- * registrado, y su perfil anotado en el bloque que escucha (listen_on). */
+/* Una conexión nueva a un puerto señuelo, antes de que lwIP le conteste el SYN: se anota qué
+ * perfil es y qué ofreció el par. Solo los puertos señuelo tienen esto registrado, y su perfil
+ * anotado en el bloque que escucha (listen_on). El TTL no se pone acá: lo pone shaped_output a
+ * todo lo que sale con la dirección de un señuelo, sea de una conexión o no. */
 static err_t on_decoy_syn(u8_t id, struct tcp_pcb_listen *lpcb, struct tcp_pcb *npcb)
 {
     uintptr_t persona = (uintptr_t)tcp_ext_arg_get((const struct tcp_pcb *)lpcb, id) >> TAG_PERSONA_SHIFT;
     const persona_t *who = persona_by_id((unsigned)persona);
     if (!who) return ERR_OK;
-    npcb->ttl = who->ttl;
     tcp_ext_arg_set(npcb, id, (void *)((persona << TAG_PERSONA_SHIFT) | syn_peer));
     return ERR_OK;
 }
@@ -446,27 +453,129 @@ static void netif_up(char *ip)
 }
 
 /* Abre un puerto de servicio. Su cola de conexiones a medio abrir es de L_SLOT_CONNS. */
-static void listen_on(uint16_t port)
+/* ------------------------------------------------------------------ */
+/* Un host por slot señuelo (v1.3)                                     */
+/* ------------------------------------------------------------------ */
+
+/* Cada slot señuelo tiene su dirección IP (L_SLOT_IPS), y para lwIP una interfaz propia sobre la
+ * misma placa. Con eso un señuelo es, desde la red, otro host: contesta ARP por su dirección,
+ * atiende solo su puerto, y todo lo que sale con su dirección lleva el TTL de su perfil, también
+ * lo que lwIP contesta sin conexión (el RST de un puerto cerrado, la respuesta a un ping).
+ *
+ * Lo que comparten con los demás es la placa: la misma dirección MAC. Está en ARCHITECTURE.md,
+ * sección 6. Los slots de producción no tienen nada de esto: siguen en la interfaz de siempre. */
+static struct netif decoy_if[L_SLOT_COUNT];         /* solo las de los slots señuelo están en uso */
+static const persona_t *decoy_who[L_SLOT_COUNT];    /* NULL: ese slot es de producción */
+static netif_input_fn plain_input;                  /* la entrada de la interfaz de siempre */
+static netif_linkoutput_fn plain_output;            /* y su salida: la placa */
+
+/* Por dónde sale un paquete: por la interfaz que tiene su dirección de origen. */
+struct netif *net_route_by_source(const struct ip4_addr *src, const struct ip4_addr *dest)
 {
+    (void)dest;
+    for (unsigned i = 0; src && i < L_SLOT_COUNT; i++) {
+        if (decoy_who[i] && ip4_addr_eq(src, netif_ip4_addr(&decoy_if[i]))) return &decoy_if[i];
+    }
+    return netif_default;
+}
+
+/* Lo último antes de la placa. A un paquete IP que sale con la dirección de un señuelo y con el
+ * TTL de la pila (lo que lwIP arma sin conexión) se le pone el TTL del perfil. */
+static err_t shaped_output(struct netif *netif, struct pbuf *p)
+{
+    (void)netif;
+    struct eth_hdr *eth = (struct eth_hdr *)p->payload;
+    if (p->len >= SIZEOF_ETH_HDR + IP_HLEN && eth->type == PP_HTONS(ETHTYPE_IP)) {
+        struct ip_hdr *ip = (struct ip_hdr *)((uint8_t *)p->payload + SIZEOF_ETH_HDR);
+        for (unsigned i = 0; i < L_SLOT_COUNT; i++) {
+            if (decoy_who[i] && IPH_TTL(ip) == IP_DEFAULT_TTL && ip4_addr_eq(&ip->src, netif_ip4_addr(&decoy_if[i]))) {
+                IPH_TTL_SET(ip, decoy_who[i]->ttl);
+                IPH_CHKSUM_SET(ip, 0);
+                IPH_CHKSUM_SET(ip, inet_chksum(ip, IPH_HL_BYTES(ip)));
+            }
+        }
+    }
+    return plain_output(netif_default, p);
+}
+
+/* Lo primero después de la placa. Un pedido ARP por la dirección de un señuelo lo contesta su
+ * interfaz. Lo demás sigue por la de siempre: lwIP acepta un paquete IP si alguna interfaz tiene
+ * esa dirección de destino. */
+static err_t host_input(struct pbuf *p, struct netif *inp)
+{
+    struct eth_hdr *eth = (struct eth_hdr *)p->payload;
+    if (p->len >= SIZEOF_ETH_HDR + SIZEOF_ETHARP_HDR && eth->type == PP_HTONS(ETHTYPE_ARP)) {
+        struct etharp_hdr *arp = (struct etharp_hdr *)((uint8_t *)p->payload + SIZEOF_ETH_HDR);
+        ip4_addr_t asked;
+        IPADDR_WORDALIGNED_COPY_TO_IP4_ADDR_T(&asked, &arp->dipaddr);
+        for (unsigned i = 0; i < L_SLOT_COUNT; i++) {
+            if (decoy_who[i] && ip4_addr_eq(&asked, netif_ip4_addr(&decoy_if[i]))) return ethernet_input(p, &decoy_if[i]);
+        }
+    }
+    return plain_input(p, inp);
+}
+
+static err_t decoy_if_init(struct netif *n)
+{
+    memcpy(n->hwaddr, netif_default->hwaddr, netif_default->hwaddr_len);
+    n->hwaddr_len = netif_default->hwaddr_len;
+    n->mtu = netif_default->mtu;
+    n->output = etharp_output;
+    n->linkoutput = shaped_output;
+    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_LINK_UP;
+    return ERR_OK;
+}
+
+/* Levanta la interfaz de cada slot señuelo y se pone entre lwIP y la placa. */
+static void hosts_up(void)
+{
+    ip4_addr_t mask, none;
+    ip4addr_aton(L_NET_MASK, &mask);
+    ip4_addr_set_zero(&none);
+    plain_input = netif_default->input;
+    plain_output = netif_default->linkoutput;
+    netif_default->input = host_input;
+    netif_default->linkoutput = shaped_output;
+    for (unsigned i = 0; i < L_SLOT_COUNT; i++) {
+        const persona_t *who = persona_by_id(service_personas[i]);
+        ip4_addr_t ip;
+        if (!who) continue;
+        ip4addr_aton(service_ips[i], &ip);
+        decoy_if[i].name[0] = 'd';
+        decoy_if[i].name[1] = (char)('0' + i);
+        if (!netif_add(&decoy_if[i], &ip, &mask, &none, NULL, decoy_if_init, ethernet_input)) {
+            sddf_dprintf("net_stack: no se pudo levantar la interfaz del slot %u\n", i);
+            continue;
+        }
+        decoy_who[i] = who;
+        netif_set_up(&decoy_if[i]);
+        sddf_dprintf("net_stack: el slot %u es otro host, %s (senuelo: huella %s)\n", i, service_ips[i], who->name);
+    }
+}
+
+static void listen_on(unsigned index)
+{
+    uint16_t port = service_ports[index];
+    ip_addr_t ip;
     struct tcp_pcb *l = tcp_new_ip_type(IPADDR_TYPE_V4);
-    err_t e = l ? tcp_bind(l, IP_ANY_TYPE, port) : ERR_MEM;
+    ipaddr_aton(service_ips[index], &ip);
+    err_t e = l ? tcp_bind(l, &ip, port) : ERR_MEM;           /* solo en la dirección de su slot */
     if (e == ERR_OK) {
         l = tcp_listen_with_backlog_and_err(l, L_SLOT_CONNS, &e);
     }
     if (e != ERR_OK || !l) {
-        sddf_dprintf("net_stack: no se pudo escuchar en %d (err %d)\n", port, e);
+        sddf_dprintf("net_stack: no se pudo escuchar en %s:%d (err %d)\n", service_ips[index], port, e);
         return;
     }
     tcp_accept(l, on_accept);
-    int index = port_index(port);
-    const persona_t *who = index < 0 ? NULL : persona_by_id(service_personas[index]);
+    const persona_t *who = persona_by_id(service_personas[index]);
     if (who) {
         tcp_ext_arg_set_callbacks(l, persona_slot, &decoy_callbacks);
         tcp_ext_arg_set(l, persona_slot, (void *)((uintptr_t)service_personas[index] << TAG_PERSONA_SHIFT));
-        sddf_dprintf("net_stack: escuchando en :%d (senuelo: huella %s, TTL %u, ventana %u, demora %u a %u ms)\n", port, who->name, who->ttl,
-                     who->syn_window, who->delay_min_ms, who->delay_min_ms + who->delay_span_ms);
+        sddf_dprintf("net_stack: escuchando en %s:%d (senuelo: huella %s, TTL %u, ventana %u, demora %u a %u ms)\n", service_ips[index], port,
+                     who->name, who->ttl, who->syn_window, who->delay_min_ms, who->delay_min_ms + who->delay_span_ms);
     } else {
-        sddf_dprintf("net_stack: escuchando en :%d\n", port);
+        sddf_dprintf("net_stack: escuchando en %s:%d\n", service_ips[index], port);
     }
 }
 
@@ -479,9 +588,10 @@ void init(void)
     sddf_lwip_init(&lib_sddf_lwip_config, &net_config, &timer_config, rx_h, tx_h, L_NET_IP, NULL, netif_up, NULL, NULL, NULL);
     sddf_timer_set_timeout(timer_config.driver_id, LWIP_TICK_MS * NS_IN_MS);
     persona_slot = tcp_ext_arg_alloc_id();
+    hosts_up();
 
     for (unsigned i = 0; i < L_SLOT_COUNT; i++) {
-        listen_on(service_ports[i]);
+        listen_on(i);
     }
     sddf_lwip_maybe_notify();
 }

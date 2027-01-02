@@ -61,6 +61,14 @@ def boot(disk, image=None):
     q.wait_serial('sotfs: ', 30, split_ok=True)
     q.wait_serial('mercury_shadow: listo', 30, split_ok=True)
     time.sleep(3)
+    # Que la red ya escuche: un pedido mandado antes vuelve como conexión cortada sin que nada haya
+    # fallado. Se espera su anuncio, sin mandar nada: un pedido de prueba dejaría un evento de más en
+    # la bitácora que estas pruebas cuentan.
+    try:
+        q.wait_serial('net_stack: escuchando en 10.0.2.15:502', 30, split_ok=True)
+    except TimeoutError:
+        pass
+    time.sleep(1)
     return q
 
 
@@ -103,9 +111,23 @@ def said(q, pattern, timeout=20, start=0):
         time.sleep(0.5)
 
 
+def said_again(q, pattern, tries=3):
+    """Lo mismo, preguntado ahora. Al arrancar escriben todos los procesos a la vez y el renglón de sotfs
+    puede salir tan partido que no se lo puede rearmar. `fs status` hace que sotfs repita por el serie,
+    tal cual, lo que dijo al montar y al abrir la base (sotfs_pd.c, said_mount): con el sistema quieto
+    sale entero. No cambia nada en el disco ni en la bitácora."""
+    for _ in range(tries):
+        out = sotsh(q, 'fs status', 'sotfs: ', timeout=10)
+        m = pattern.search(out) or pattern.search(lines_of(out, 'sotfs: ')) or mended(pattern, out)
+        if m:
+            print('  (el renglon del arranque no se pudo leer entero: se lo volvio a pedir con `fs status`)')
+            return m
+    return None
+
+
 def mount_line(q, timeout=20):
     """Lo que sotfs dijo al montar la bitácora, o None si no lo dijo."""
-    m = said(q, MOUNT_LINE, timeout)
+    m = said(q, MOUNT_LINE, timeout) or said_again(q, MOUNT_LINE)
     if not m:
         print('  (sotfs dijo: %r)' % lines_of(q.serial(), 'sotfs: ')[-400:])
         return None
@@ -115,7 +137,7 @@ def mount_line(q, timeout=20):
 
 def db_line(q, timeout=20):
     """Lo que sotfs dijo al abrir sotDB, o None si no la abrió."""
-    m = said(q, DB_LINE, timeout)
+    m = said(q, DB_LINE, timeout) or said_again(q, DB_LINE)
     if not m:
         print('  (sotfs dijo: %r)' % lines_of(q.serial(), 'sotfs: ')[-400:])
         return None

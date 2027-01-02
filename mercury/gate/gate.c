@@ -99,8 +99,10 @@
 #include "gate_slot2_sk.h"
 #include "gate_slot3_sk.h"
 #include "gate_slot4_sk.h"
+#include "gate_slot5_sk.h"
 #include "dnp3_decoy.h"
 #include "resp_decoy.h"
+#include "http_decoy.h"
 
 #define CH_NET 1
 #define CH_SHADOW 2
@@ -113,9 +115,10 @@
 #define CH_SLOT2 9
 #define CH_SLOT3 10
 #define CH_SLOT4 11
+#define CH_SLOT5 12
 
 /* setvar_vaddr en el SDF. Los de un slot quedan en 0 si el SDF no lo tiene. */
-uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
+uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, slot5_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
 uintptr_t fs_log_vaddr;         /* anillo de evidencia hacia sotfs; 0 si el SDF no tiene sotfs */
 uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo tiene */
 
@@ -192,6 +195,9 @@ static slot_t slots[SLOT_MAX] = {
     { .label = "slot4", .kind = "dAVE", .node_name = "sotos/slot/4", .ch = CH_SLOT4, .port = L_SLOT4_PORT,
       .proto = &proto_modbus_tcp, .ring_vaddr = &slot4_vaddr, .seed = mc_gate_slot4_seed, .public_key = mc_gate_slot4_public,
       .key_ephemeral = MC_GATE_SLOT4_KEY_IS_EPHEMERAL, .audited = false, .decoys = &decoy_table_slot4 },
+    { .label = "slot5", .kind = "LucAs", .node_name = "sotos/slot/5", .ch = CH_SLOT5, .port = L_SLOT5_PORT,
+      .proto = &proto_http, .ring_vaddr = &slot5_vaddr, .seed = mc_gate_slot5_seed, .public_key = mc_gate_slot5_public,
+      .key_ephemeral = MC_GATE_SLOT5_KEY_IS_EPHEMERAL, .audited = false, .decoys = &http_decoy_table_slot5 },
 };
 
 /* Conexiones, por id global: el cupo del slot s es [s * L_SLOT_CONNS, (s + 1) * L_SLOT_CONNS). */
@@ -269,6 +275,19 @@ static void evidence_put(uint16_t kind, const void *payload, uint32_t len)
     }
 }
 
+/* Lo que mandó quien recibió un señuelo, entero, para guardar (sot/evidence.h). El evento que lo
+ * acompaña en la bitácora lleva solo los primeros bytes; esto es el mensaje completo. Como toda la
+ * evidencia: si no hay lugar se pierde y se cuenta, nunca espera. */
+static void payload_put(uint8_t kind, uint16_t conn, uint16_t st, uint64_t event_seq, const uint8_t *msg, uint32_t len)
+{
+    static uint8_t rec[sizeof(sot_payload_t) + SOT_PAYLOAD_MAX];
+    sot_payload_t h = { .magic = SOT_PAYLOAD_MAGIC, .slot = conns[conn].slot, .kind = kind, .conn = conn, .status = st,
+                        .event_seq = event_seq, .len = len > SOT_PAYLOAD_MAX ? SOT_PAYLOAD_MAX : len };
+    memcpy(rec, &h, sizeof h);
+    memcpy(rec + sizeof h, msg, h.len);
+    evidence_put(SOT_EVID_PAYLOAD, rec, (uint32_t)sizeof h + h.len);
+}
+
 /* Un evento a la bitácora en memoria (la que mira mercury-ui) y a la persistente. */
 static void log_event(sot_mev_t *e)
 {
@@ -294,6 +313,14 @@ static void event(uint8_t kind, uint16_t conn, uint16_t st, uint32_t err_at, con
     }
     log_event(&e);
     publish();
+}
+
+/* Un señuelo contestado: el evento, y lo que mandó quien lo recibió. */
+static void decoyed(uint8_t kind, uint16_t id, uint16_t st, uint32_t err_at, const uint8_t *msg, uint32_t len)
+{
+    uint64_t seq = events->widx;        /* el número que va a tener el evento que sigue */
+    event(kind, id, st, err_at, msg, len);
+    payload_put(kind, id, st, seq, msg, len);
 }
 
 /* Copia un mensaje al tap de Shadow Twin, solo si el slot de la conexión
@@ -453,6 +480,22 @@ static bool answer_in_contract(const slot_t *s, const uint8_t *answer, size_t le
     return s->proto->response(answer, (uint32_t)len, &fields, &err_at) == 0;
 }
 
+/* Deception: lo que no se pudo delimitar se corta igual, pero un protocolo puede contestar algo antes
+ * (lo que contestaría ese servidor a un pedido que no entra). */
+static void answer_unframed(uint16_t id, const uint8_t *bytes, uint32_t n)
+{
+    slot_t *s = &slots[conns[id].slot];
+    uint8_t answer[MSG_MAX];
+    size_t len = 0;
+    if (profile != SOT_PROFILE_DECEPTION || !s->proto->decoy_unframed) return;
+    proto_answer_t kind = s->proto->decoy_unframed(s->decoys, answer, sizeof answer, &len);
+    if ((kind != PROTO_ANSWER_MESSAGE && kind != PROTO_ANSWER_LAST) || !answer_in_contract(s, answer, len)) return;
+    net_put(SOT_STREAM_DATA, id, answer, (uint32_t)len);
+    n_decoy_exception++;
+    s->n_decoy++;
+    decoyed(SOT_MEV_DECOY, id, STATUS_UNFRAMEABLE, 0, bytes, n);
+}
+
 /* El contrato rechazó el pedido: señuelo o corte, según el perfil. */
 static void on_rejected(uint16_t id, int st, uint32_t err_at, const uint8_t *msg, uint32_t len)
 {
@@ -469,16 +512,21 @@ static void on_rejected(uint16_t id, int st, uint32_t err_at, const uint8_t *msg
     uint8_t answer[MSG_MAX];
     size_t n = 0;
     proto_answer_t kind = s->proto->decoy_rejected(s->decoys, msg, len, st, err_at, answer, sizeof answer, &n);
-    if (kind == PROTO_ANSWER_MESSAGE && !s->proto->reject_answers_unchecked && !answer_in_contract(s, answer, n)) {
+    bool sends = kind == PROTO_ANSWER_MESSAGE || kind == PROTO_ANSWER_LAST;
+    if (sends && !s->proto->reject_answers_unchecked && !answer_in_contract(s, answer, n)) {
         n_decoy_unsendable++;
         kind = PROTO_ANSWER_SILENCE;
+        sends = false;
     }
-    if (kind == PROTO_ANSWER_MESSAGE) {
+    if (sends) {
         net_put(SOT_STREAM_DATA, id, answer, (uint32_t)n);
     }
     n_decoy_exception++;
     s->n_decoy++;
-    event(SOT_MEV_DECOY, id, (uint16_t)st, err_at, msg, len);
+    decoyed(SOT_MEV_DECOY, id, (uint16_t)st, err_at, msg, len);
+    if (kind == PROTO_ANSWER_LAST) {
+        conn_drop(id, true, true);      /* lo que haría ese servidor: contestar y cerrar */
+    }
 }
 
 /* Sella el pedido aceptado con el enlace del slot de la conexión y lo entrega.
@@ -539,6 +587,18 @@ static void on_request(uint16_t id, const uint8_t *msg, uint32_t len)
     slot_t *s = &slots[c->slot];
     proto_request_t q;
     uint32_t err_at = 0;
+    if (s->proto->answers_in_order && c->pn != 0) {
+        /* El slot todavía debe la respuesta de un pedido anterior, y en este protocolo el cliente
+         * asigna las respuestas por orden. Lo que el gate contestara ahora (una negativa, un
+         * señuelo) llegaría antes y pasaría por la respuesta de aquel pedido. No se contesta nada y
+         * no se entrega nada: se corta, en los dos perfiles. */
+        n_reject++;
+        s->n_session++;
+        tap_put(SOT_TAP_REQUEST, id, PROTO_E_SESSION, 0, false, msg, len);
+        event(SOT_MEV_REJECT, id, PROTO_E_SESSION, 0, msg, len);
+        conn_drop(id, true, true);
+        return;
+    }
     int st = s->proto->request(msg, len, &q, &err_at);
     if (st != 0) {
         on_rejected(id, st, err_at, msg, len);
@@ -549,7 +609,7 @@ static void on_request(uint16_t id, const uint8_t *msg, uint32_t len)
         s->n_att++;
         tap_put(SOT_TAP_REQUEST, id, st, 0, false, msg, len);
         if (profile == SOT_PROFILE_DECEPTION && reply_decoy(id, s, &q, msg, len)) {
-            event(q.att_class == SOT_ATT_READ ? SOT_MEV_DECOY_READ : SOT_MEV_DECOY_WRITE, id, 0, 0, msg, len);
+            decoyed(q.att_class == SOT_ATT_READ ? SOT_MEV_DECOY_READ : SOT_MEV_DECOY_WRITE, id, 0, 0, msg, len);
         } else {
             reply_refusal(id, s, msg, len);
             event(SOT_MEV_ATTENUATED, id, 0, 0, msg, len);
@@ -646,6 +706,9 @@ static void feed(uint16_t id, bool inbound, const uint8_t *d, uint32_t len)
                     slots[c->slot].n_egress_rej++;
                 }
                 event(inbound ? SOT_MEV_FRAMING : SOT_MEV_EGRESS_REJECT, id, STATUS_UNFRAMEABLE, proto->length_offset, buf, *n);
+                if (inbound) {
+                    answer_unframed(id, buf, *n);
+                }
                 conn_drop(id, true, true);
                 return;
             }

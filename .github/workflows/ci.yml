@@ -1,12 +1,16 @@
 # SPDX-License-Identifier: MIT
 # CI de sotOs "Clementina": construye la imagen y corre todo lo que el repositorio afirma.
 #
-# NO SE HA EJECUTADO EN GITHUB. Se escribió junto con el árbol; lo único probado es su
-# contenido (`third_party/fetch.sh`, `make all nanovm`, `make test`) en una máquina
-# Fedora con QEMU 11.1.4. TODO(clementina): primera corrida real en un runner limpio.
+# Se escribió junto con el árbol y se probó primero en una máquina Fedora con QEMU 11.1.4.
+# En GitHub corre desde que se subieron las ramas v0.6 a v1.2. Lo que se vio ahí: el
+# mismo commit a veces pasa y a veces no, siempre en pruebas de QEMU que esperan un
+# tiempo fijo a que el sistema haga algo (los corredores tienen pocos núcleos y la
+# emulación va más lenta). Por eso el paso de pruebas pone SOTOS_SLOW: cada espera y
+# cada plazo de tests/qemu_harness.py se alarga por ese factor. No cambia qué se
+# comprueba. Si aun así una corrida falla, mirar primero si es una espera.
 #
-# A diferencia de esa máquina, acá se instalan clang y los sanitizadores de GCC, así que
-# mercury/langsec/build.sh construye también el segundo compilador de C y los drivers
+# A diferencia de aquella máquina, acá se instalan clang y los sanitizadores de GCC, así
+# que mercury/langsec/build.sh construye también el segundo compilador de C y los drivers
 # con ASan/UBSan (allá se omitieron con aviso). Si esta corrida encuentra algo que la
 # local no, es por eso.
 #
@@ -30,7 +34,7 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -53,6 +57,8 @@ jobs:
       - name: Construir (escritorio y, donde la placa lo tiene, perfil nanoVM)
         run: make ARCH=${{ matrix.arch }} -j4 all nanovm
       - name: Pruebas
+        env:
+          SOTOS_SLOW: "2.5"
         run: make ARCH=${{ matrix.arch }} test
       - name: Guardar el serie y la captura si algo falla
         if: failure()

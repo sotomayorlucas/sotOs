@@ -63,6 +63,8 @@ typedef enum {
     PROTO_ANSWER_NONE = 0,      /* este módulo no sabe contestar eso */
     PROTO_ANSWER_SILENCE = 1,   /* lo que haría el dispositivo es no contestar */
     PROTO_ANSWER_MESSAGE = 2,   /* hay un mensaje en `out`, de `*len` bytes */
+    PROTO_ANSWER_LAST = 3,      /* hay un mensaje, y es lo último: después de mandarlo el gate cierra la
+                                 * conexión. Solo lo pueden devolver decoy_rejected y decoy_unframed (v1.3) */
 } proto_answer_t;
 
 typedef struct gate_proto {
@@ -76,6 +78,11 @@ typedef struct gate_proto {
     /* La respuesta a un pedido FUERA de contrato (deception) puede llevar una función que el
      * contrato de salida no enumera, y se manda igual. Deuda de Modbus, anterior a v0.4. */
     bool reject_answers_unchecked;
+    /* Las respuestas no llevan número: el cliente le asigna cada una al pedido más viejo que tiene sin
+     * contestar (HTTP, RESP). Mientras el slot deba una respuesta, el gate no puede contestar nada por
+     * su cuenta sin que el cliente se lo asigne a ese pedido anterior: otro pedido en ese momento corta
+     * la conexión, en los dos perfiles (v1.3). */
+    bool answers_in_order;
     /* La máquina de sesión de cada conexión, o NULL si cada mensaje se juzga solo. */
     const session_machine_t *machine;
 
@@ -96,8 +103,13 @@ typedef struct gate_proto {
     proto_answer_t (*decoy_rejected)(const void *decoys, const uint8_t *msg, uint32_t len, int status, uint32_t err_at,
                                      uint8_t *out, size_t cap, size_t *out_len);
     const char *(*decoys_name)(const void *decoys);
+    /* Deception: qué contestar a bytes que no se pudieron delimitar (no entran en un mensaje o no
+     * terminan), antes de cortar. NULL: cortar sin contestar, que es lo que hace un protocolo binario.
+     * No recibe los bytes: lo que contesta no depende de ellos (v1.3). */
+    proto_answer_t (*decoy_unframed)(const void *decoys, uint8_t *out, size_t cap, size_t *out_len);
 } gate_proto_t;
 
 extern const gate_proto_t proto_modbus_tcp;     /* proto_modbus.c */
 extern const gate_proto_t proto_dnp3;           /* proto_dnp3.c */
 extern const gate_proto_t proto_resp;           /* proto_resp.c */
+extern const gate_proto_t proto_http;           /* proto_http.c */

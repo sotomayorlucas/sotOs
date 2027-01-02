@@ -31,7 +31,8 @@ comprueba:
   I14  el SDF y la tabla de slots de mercury_gate coinciden (canales, anillos, observadores, sotfs)
   I15  el disco es de sotfs y de nadie más: ningún slot, sotBox, invitado, ni la red, ni el
        escritorio tienen camino a virtio_blk_drv si no es a través de sotfs
-  I16  sotfs solo habla con virtio_blk_drv, mercury_gate y sotsh_orch, y con cada uno por lo previsto
+  I16  sotfs solo habla con virtio_blk_drv, mercury_gate, sotsh_orch y (desde v1.3) sot_trace, y con cada
+       uno por lo previsto
   I17  ninguna región tiene dos escritores, salvo las del protocolo de sDDF y la memoria de un
        invitado, listadas una por una
   I18  el reloj del watchdog de Shadow Twin es un PD sin memoria ni dispositivo que solo conoce a
@@ -46,6 +47,11 @@ comprueba:
        su hija, con menos prioridad; y el tic de su watchdog no ve nada
   I22  ningún cliente comparte píxeles con otro: cada región de píxeles, de captura y cada página de
        sot/zsurface.h tiene un escritor y un lector, que son su cliente y z_core
+  I23  sotTrace solo lee: sot_trace mapea los registros de eventos de sus cuatro fuentes en solo
+       lectura y no tiene canal hacia ninguna (lo despierta su tic); cada registro tiene un solo
+       escritor, su fuente, y una lista cerrada de lectores (ahí está el tráfico de todos los
+       slots); lo único que escribe es su anillo hacia sotfs y su respuesta a sotsh; no ve red,
+       píxeles, entrada ni dispositivos, y ningún slot alcanza nada de sotTrace
   L    layout.h, vm_layout.h y el device tree del invitado coinciden con el SDF; las regiones
        con dirección física fija no se superponen
 
@@ -110,21 +116,23 @@ VM_DTS = ROOT / 'execution' / 'sothyper' / 'guest' / 'nanovm.dts'
 # propio invitado), las colas y datos de los componentes de sDDF (su protocolo comparte
 # regiones rw y no es nuestro) y los registros y DMA de dispositivos.
 SOT_CONTRACT_PREFIXES = ('mr_wl_', 'mr_z_', 'mr_pty_', 'mr_ctl_', 'mr_con_', 'mr_stream_', 'mr_shadow_', 'mr_merc_',
-                         'mr_fs_', 'mr_input_ev_ring')
+                         'mr_fs_', 'mr_trace_', 'mr_input_ev_ring')
 
 NET_PIPELINE = {'virtio_net_drv', 'net_virt_rx', 'net_virt_tx', 'net_copy', 'net_stack', 'timer_driver'}
 LUCAS_SLOT = 'lucas_slot_0'
 LUCAS_SLOT_2 = 'lucas_slot_2'       # el slot DNP3 (v0.4)
 LUCAS_SLOT_3 = 'lucas_slot_3'       # el slot RESP (v0.8), sin ventana
 DAVE_SLOT = 'dave_slot_4'           # el slot de un programa de Windows (v0.9): solo donde la placa tiene dAVE
+LUCAS_SLOT_5 = 'lucas_slot_5'       # el slot HTTP (v1.3), sin ventana y sin gemelo
 VMM = 'sothyper_vmm_0'
 VM = 'sotbox_nanovm_0'
-SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2', 'sotbox_3', 'twinbox_3', 'sotbox_4'}
+SOTBOXES = {'sotbox_0', 'twinbox_0', 'sotbox_2', 'twinbox_2', 'sotbox_3', 'twinbox_3', 'sotbox_4', 'sotbox_5'}
 # Todo lo que corre código no confiable de un slot o lo aloja.
-SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2', LUCAS_SLOT_3, 'sotbox_3', DAVE_SLOT, 'sotbox_4'}
+SLOT_SIDE = {LUCAS_SLOT, 'sotbox_0', VMM, VM, LUCAS_SLOT_2, 'sotbox_2', LUCAS_SLOT_3, 'sotbox_3', DAVE_SLOT, 'sotbox_4',
+             LUCAS_SLOT_5, 'sotbox_5'}
 # Cada slot con lo que tiene adentro: el PD que habla con el gate y su invitado.
 SLOT_GROUPS = ((LUCAS_SLOT, 'sotbox_0'), (VMM, VM), (LUCAS_SLOT_2, 'sotbox_2'), (LUCAS_SLOT_3, 'sotbox_3'),
-               (DAVE_SLOT, 'sotbox_4'))
+               (DAVE_SLOT, 'sotbox_4'), (LUCAS_SLOT_5, 'sotbox_5'))
 # Los únicos PDs que pueden estar entre dos slots.
 # Z Server (v1.1): el compositor de antes es z-core (el mecanismo); z-wm es la política y z_tick,
 # el tic de su watchdog. Los drivers de entrada y de video (z-drv-input y z-drv-video en el diseño)
@@ -141,7 +149,8 @@ GATE_SLOTS = {LUCAS_SLOT: ('3', 'slot0_vaddr', 'mr_stream_gate_slot0_a2b'),
               VMM: ('7', 'slot1_vaddr', 'mr_stream_gate_slot1_a2b'),
               LUCAS_SLOT_2: ('9', 'slot2_vaddr', 'mr_stream_gate_slot2_a2b'),
               LUCAS_SLOT_3: ('10', 'slot3_vaddr', 'mr_stream_gate_slot3_a2b'),
-              DAVE_SLOT: ('11', 'slot4_vaddr', 'mr_stream_gate_slot4_a2b')}
+              DAVE_SLOT: ('11', 'slot4_vaddr', 'mr_stream_gate_slot4_a2b'),
+              LUCAS_SLOT_5: ('12', 'slot5_vaddr', 'mr_stream_gate_slot5_a2b')}
 # Shadow Twin (mercury/shadow_twin/shadow.c): por cada slot auditado, el gemelo (su servidor de
 # ABI y su sotBox), y con qué canales y símbolos lo ve mercury_shadow: flujo y control.
 TWINS = {LUCAS_SLOT: ('twin_slot_0', 'twinbox_0', ('3', '4'), ('twin_stream_vaddr', 'twin_ctl_vaddr'), 'twin0'),
@@ -161,7 +170,7 @@ NANO_UNCONSUMED = {'mr_shadow_tap'}
 BLK_DRV = 'virtio_blk_drv'
 SOTFS = 'sotfs'
 SOTFS_STACK = 0x10000       # PD_STACK de tests/host/store_test.c: la pila contra la que se mide el camino de sotDB
-SOTFS_PEERS = {BLK_DRV, 'mercury_gate', 'sotsh_orch'}
+SOTFS_PEERS = {BLK_DRV, 'mercury_gate', 'sotsh_orch', 'sot_trace'}
 # Quiénes jamás pueden tener camino al driver del disco si no es a través de sotfs: todo lo
 # que corre o aloja código no confiable, el lado de la red y el escritorio.
 NEVER_NEAR_DISK = SLOT_SIDE | SOTBOXES | {'twin_slot_0', 'twin_slot_2', 'twin_slot_3', 'net_stack', Z_CORE}
@@ -176,7 +185,7 @@ DISK_REGIONS = {
     'mr_blkq_resp': {BLK_DRV: 'rw', SOTFS: 'rw'},
 }
 # Canales tal como los usan core/sotfs/sotfs_pd.c, mercury/gate/gate.c y tools/mkcfg.
-SOTFS_CHANNELS = {BLK_DRV: '1', 'mercury_gate': '2', 'sotsh_orch': '3'}
+SOTFS_CHANNELS = {BLK_DRV: '1', 'mercury_gate': '2', 'sotsh_orch': '3', 'sot_trace': '4'}
 GATE_FS_CHANNEL = '8'
 # Las únicas regiones que pueden tener más de un escritor: las colas y datos cuyo protocolo es
 # de sDDF (las dos puntas escriben) y la memoria de un invitado (la escriben él y su anfitrión).
@@ -188,9 +197,19 @@ MULTI_WRITER_ALLOWED = {
     'mr_gpu_events', 'mr_gpu_req', 'mr_gpu_resp',
     'mr_blkq_req', 'mr_blkq_resp',
     'mr_slot0_guest', 'mr_twin0_guest', 'mr_slot1_guest_ram', 'mr_slot2_guest', 'mr_twin2_guest',
-    'mr_slot3_guest', 'mr_twin3_guest', 'mr_slot4_guest',
+    'mr_slot3_guest', 'mr_twin3_guest', 'mr_slot4_guest', 'mr_slot5_guest',
 }
 TICK = 'shadow_tick'
+# ---- sotTrace (v1.3) ----
+TRACE, TRACE_TICK = 'sot_trace', 'trace_tick'
+# El registro de eventos de cada fuente de sotTrace, y quién es el único que lo escribe.
+TRACE_SOURCES = {'mr_merc_events': 'mercury_gate', 'mr_shadow_events': 'mercury_shadow',
+                 'mr_trace_zcore_events': 'z_core', 'mr_trace_orch_events': 'sotsh_orch'}
+# Quiénes pueden LEER cada registro, además de sot_trace. Un registro de eventos lleva los primeros
+# bytes de lo que mandó cada cliente de cada slot: quien lo lee ve tráfico ajeno. Lo leen el monitor
+# del operador y, el de Shadow Twin, la frontera. Nadie más, y ningún slot.
+EVENT_READERS = {'mr_merc_events': {'mercury_ui'}, 'mr_shadow_events': {'mercury_ui', 'mercury_gate'},
+                 'mr_trace_zcore_events': set(), 'mr_trace_orch_events': set()}
 TICK_PERIOD_US = 100000         # 100 ms: lo que mercury/shadow_twin/shadow.c cuenta como un tick
 
 # Los defectos plantados del escritorio: 1 a 50 son del grafo (v0.1 a v0.4); 51 a 58, de la
@@ -206,8 +225,11 @@ SLOT4_MUTANTS = tuple(range(69, 75))
 DISPLAY_MUTANTS = tuple(range(75, 79))
 Z_MUTANTS = tuple(range(79, 96))
 DECOY_MUTANTS = (96,)       # v1.2: lo que haría falta para mudar el realismo de los señuelos a la frontera
+TRACE_MUTANTS = (97, 98, 99, 100, 106, 107, 108, 109, 110)     # v1.3: sotTrace (101 a 105 son los propios de RISC-V)
+SLOT5_MUTANTS = tuple(range(111, 118))                          # v1.3: el slot HTTP
 SLOT1_SHM = ('mr_wl_slot1_shm', 'mr_wl_slot1b_shm', 'mr_wl_slot1c_shm')
-MUTANTS = GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS + Z_MUTANTS + DECOY_MUTANTS
+MUTANTS = (GRAPH_MUTANTS + BOARD_MUTANTS + STORAGE_MUTANTS + SLOT3_MUTANTS + SLOT4_MUTANTS + DISPLAY_MUTANTS + Z_MUTANTS + DECOY_MUTANTS
+           + TRACE_MUTANTS + SLOT5_MUTANTS)
 NEEDS_SLOT1 = {3, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 35, 95}
 RISCV_MUTANTS = tuple(m for m in MUTANTS if m not in NEEDS_SLOT1 and m not in SLOT4_MUTANTS + DISPLAY_MUTANTS) + tuple(range(101, 106))
 NANO_MUTANTS = tuple(range(1, 13))
@@ -239,7 +261,7 @@ class Desktop:
         self.multi_writer = {mr for mr in MULTI_WRITER_ALLOWED if not any(tag in mr for tag in absent_tags)}
         # Cuántas regiones de contrato sot tiene que haber por lo menos (el control de I8): 130
         # con los cinco slots; 17 de esas son del slot 1 y 8 del slot 4.
-        self.contract_regions = 120 + (33 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
+        self.contract_regions = 136 + (33 if self.has_slot1 else 0) + (8 if self.has_slot4 else 0)
         self.layout_pairs = tuple(pair for pair in LAYOUT_PAIRS if not any(tag in pair[1] for tag in absent_tags))
 
     def layout_defs(self):
@@ -699,6 +721,39 @@ def load(mutant=0, p=None):
         add_map(root, Z_TICK, 'mr_z_wm_scene', 'r', '0x40000000')
     elif mutant == 96:   # la frontera con reloj: la demora de los señuelos podria mudarse a mercury_gate
         add_channel(root, 'mercury_gate', 'timer_driver')
+    elif mutant == 97:   # sot_trace puede escribir el registro de eventos de la frontera
+        set_perms(root, TRACE, 'mr_merc_events', 'rw')
+    elif mutant == 98:   # sot_trace con un canal hacia la frontera: el gate podria llegar a esperarlo
+        add_channel(root, TRACE, 'mercury_gate')
+    elif mutant == 99:   # un slot lee lo que sot_trace le manda a guardar a sotfs
+        add_map(root, LUCAS_SLOT, 'mr_trace_fs', 'r', '0x7e100000')
+    elif mutant == 100:  # la politica de ventanas escribe el registro de eventos de z_core
+        add_map(root, Z_WM, 'mr_trace_zcore_events', 'rw', '0x41100000')
+    elif mutant == 106:  # sot_trace ve los pixeles de la terminal del operador
+        add_map(root, TRACE, 'mr_wl_term_shm', 'r', '0x41000000')
+    elif mutant == 107:  # sot_trace con un canal hacia la pila de red
+        add_channel(root, TRACE, 'net_stack')
+    elif mutant == 108:  # sotfs puede escribir el anillo donde sot_trace deja sus registros
+        set_perms(root, SOTFS, 'mr_trace_fs', 'rw')
+    elif mutant == 109:  # sot_trace con mas prioridad que la frontera
+        node(root, TRACE).set('priority', '230')
+    elif mutant == 110:  # el tic de sot_trace con presupuesto igual al periodo: ya no espera entre ticks
+        node(root, TRACE_TICK).set('budget', node(root, TRACE_TICK).get('period'))
+    # ---- v1.3: el slot 5 (HTTP), sin ventana y sin gemelo ----
+    elif mutant == 111:  # el slot 5 recibe un canal hacia el compositor: tendría ventana sin que nadie lo haya previsto
+        add_channel(root, LUCAS_SLOT_5, Z_CORE, '2', '24')
+    elif mutant == 112:  # el slot 5 lee las cápsulas del slot 3
+        add_map(root, LUCAS_SLOT_5, 'mr_stream_gate_slot3_a2b', 'r', '0x41000000')
+    elif mutant == 113:  # doble escritor: el slot 5 puede escribir las cápsulas que le manda el gate
+        set_perms(root, LUCAS_SLOT_5, 'mr_stream_gate_slot5_a2b', 'rw')
+    elif mutant == 114:  # canal directo de net_stack al slot 5
+        add_channel(root, 'net_stack', LUCAS_SLOT_5)
+    elif mutant == 115:  # el invitado del slot 5 ve la memoria del invitado del slot 3
+        add_map(root, 'sotbox_5', 'mr_slot3_guest', 'r', '0x41000000')
+    elif mutant == 116:  # el slot 5 lee el registro de eventos de la frontera (lo que mandaron los demás)
+        add_map(root, LUCAS_SLOT_5, 'mr_merc_events', 'r', '0x41000000')
+    elif mutant == 117:  # el canal del gate hacia el slot 5 con otro número que el que usa gate.c
+        retarget_channel(root, 'mercury_gate', LUCAS_SLOT_5, '12', '13')
     elif mutant == 95:   # el VMM escribe la pagina donde z-core le contesta a su segundo cliente
         set_perms(root, VMM, 'mr_z_slot1b_done', 'rw')
     # ---- v0.5: la placa sin slot 1 (system/clementina_riscv64.system) ----
@@ -855,13 +910,14 @@ def check(root, p=None):
     expect(irq_ids == ['0'], f'I15: los ids de IRQ de {BLK_DRV} son {irq_ids}')
     expect(not node(root, SOTFS).findall('irq'), 'I15: sotfs tiene un IRQ: no es un driver')
 
-    # I16. sotfs solo habla con el driver, el gate y el operador, por los canales que usa su código.
+    # I16. sotfs solo habla con el driver, el gate, el operador y sot_trace, por los canales que usa su código.
     expect(adj[SOTFS] == SOTFS_PEERS, f'I16: vecinos de {SOTFS}: {sorted(adj[SOTFS])}')
     for peer, wanted in SOTFS_CHANNELS.items():
         expect(channel_id(root, SOTFS, peer) == wanted, f'I16: el canal de {SOTFS} hacia {peer} no es el {wanted}')
     shared_with = {peer: sorted(mr for mr in maps[SOTFS] if mr in maps[peer]) for peer in sorted(SOTFS_PEERS)}
     expect(shared_with == {BLK_DRV: ['mr_blkq_info', 'mr_blkq_req', 'mr_blkq_resp'],
                            'mercury_gate': ['mr_fs_gate_log', 'mr_fs_gate_log_ack'],
+                           'sot_trace': ['mr_trace_fs', 'mr_trace_fs_ack'],
                            'sotsh_orch': ['mr_ctl_shell_fs_a2b', 'mr_ctl_shell_fs_a2b_ack', 'mr_ctl_shell_fs_b2a',
                                           'mr_ctl_shell_fs_b2a_ack']},
            f'I16: lo que {SOTFS} comparte con cada vecino: {shared_with}')
@@ -940,6 +996,46 @@ def check(root, p=None):
              | {f'mr_z_{t}_{kind}' for t in pages for kind in ('surf', 'done')})
     expect({mr for mr in regions if mr.startswith('mr_z_')} == known, 'I22: hay regiones de Z Server que nadie previo')
 
+    # I23. sotTrace solo lee (v1.3, sot/trace.h). sot_trace mapea en solo lectura el registro de
+    # eventos de cada fuente, y cada registro tiene un solo escritor: su fuente. No tiene canal
+    # hacia ninguna (lo despierta su tic): así la frontera no sabe que existe y no puede esperarlo.
+    # Lo único que escribe es su anillo hacia sotfs y su respuesta a sotsh. No ve red, píxeles,
+    # entrada ni dispositivos. Tiene menos prioridad que la frontera y que sotfs. Y nada de lo que
+    # corre o aloja código no confiable alcanza una región de sotTrace.
+    trace, tick = node(root, TRACE), node(root, TRACE_TICK)
+    twin_pds = {twin for twin, _, _, _, _ in TWINS.values()}
+    expect(dict(maps[TRACE]) == {**{mr: 'r' for mr in TRACE_SOURCES}, 'mr_trace_fs': 'rw', 'mr_trace_fs_ack': 'r',
+                                 'mr_ctl_shell_trace_a2b': 'r', 'mr_ctl_shell_trace_a2b_ack': 'rw',
+                                 'mr_ctl_shell_trace_b2a': 'rw', 'mr_ctl_shell_trace_b2a_ack': 'r'}, f'I23: {TRACE} mapea {dict(maps[TRACE])}')
+    for mr, writer in TRACE_SOURCES.items():
+        writers = sorted(pd for pd, perms in users(maps, mr).items() if 'w' in perms)
+        expect(writers == [writer], f'I23: {mr} lo escriben {writers}, no solo {writer}')
+        readers = {pd for pd, perms in users(maps, mr).items() if 'w' not in perms}
+        expect(readers == EVENT_READERS[mr] | {TRACE}, f'I23: {mr} lo leen {sorted(readers)}: ahi esta el trafico de todos los slots')
+    expect(users(maps, 'mr_trace_zcore_events') == {Z_CORE: 'rw', TRACE: 'r'}
+           and users(maps, 'mr_trace_orch_events') == {'sotsh_orch': 'rw', TRACE: 'r'},
+           f"I23: los registros de z_core y de sotsh: {users(maps, 'mr_trace_zcore_events')}, {users(maps, 'mr_trace_orch_events')}")
+    expect(users(maps, 'mr_trace_fs') == {TRACE: 'rw', SOTFS: 'r'} and users(maps, 'mr_trace_fs_ack') == {SOTFS: 'rw', TRACE: 'r'},
+           f"I23: el anillo hacia sotfs: {users(maps, 'mr_trace_fs')}, {users(maps, 'mr_trace_fs_ack')}")
+    by_channel = {b if a == TRACE else a for a, b in chans if TRACE in (a, b)}
+    expect(by_channel == {TRACE_TICK, SOTFS, 'sotsh_orch'}, f'I23: {TRACE} tiene canales con {sorted(by_channel)}')
+    expect((channel_id(root, TRACE, TRACE_TICK), channel_id(root, TRACE, SOTFS), channel_id(root, TRACE, 'sotsh_orch')) == ('1', '2', '3'),
+           f'I23: los canales de {TRACE} no son los que usa trace_pd.c')
+    expect(not trace.findall('irq'), f'I23: {TRACE} tiene una interrupcion')
+    for mr in regions:
+        if mr.endswith(('_shm', '_cap')) or mr.startswith(('mr_fb_', 'mr_input_', 'mr_gpu_', 'mr_blk', 'mr_stream_', 'mmio_')):
+            expect(TRACE not in users(maps, mr), f'I23: {TRACE} mapea {mr}')
+        if mr.startswith(('mr_trace_', 'mr_ctl_shell_trace_')):
+            outsiders = sorted(set(users(maps, mr)) & (p.slot_side | set(p.sotboxes) | NET_PIPELINE | twin_pds))
+            expect(not outsiders, f'I23: {mr} lo alcanza {outsiders}')
+    expect(int(trace.get('priority')) < int(node(root, 'mercury_gate').get('priority'))
+           and int(trace.get('priority')) < int(node(root, SOTFS).get('priority')),
+           f"I23: {TRACE} tiene prioridad {trace.get('priority')}: tiene que ser menos que la de mercury_gate y la de {SOTFS}")
+    expect(0 < int(trace.get('budget', '0')) < int(trace.get('period', '0')), f'I23: {TRACE} puede ocupar todo su periodo')
+    expect(not maps.get(TRACE_TICK) and adj[TRACE_TICK] == {TRACE} and not tick.findall('irq')
+           and int(tick.get('priority')) > int(trace.get('priority')) and 0 < int(tick.get('budget', '0')) < int(tick.get('period', '0')),
+           f'I23: {TRACE_TICK} mapea {dict(maps.get(TRACE_TICK, {}))}, vecinos {sorted(adj[TRACE_TICK])}')
+
     # I19. Shadow Twin. Cada slot auditado tiene su gemelo; mercury_shadow lo ve por los canales
     # y símbolos que usa shadow.c; y un gemelo no tiene más mundo que mercury_shadow y su sotBox.
     twin_side = set()
@@ -959,7 +1055,7 @@ def check(root, p=None):
         expect(not any(mr.startswith('mr_wl_') for mr in maps[twin]), f'I19: {twin} tiene una ventana')
         expect(slot in p.gate_slots, f'I19: {slot} tiene gemelo pero no es un slot del gate')
     expect(adj['mercury_shadow'] == twin_side - {box for _, box, _, _, _ in TWINS.values()}
-           | {'mercury_gate', 'sotsh_orch', 'mercury_ui', TICK},
+           | {'mercury_gate', 'sotsh_orch', 'mercury_ui', TICK, TRACE},        # sot_trace lee su registro de eventos (I23)
            f"I19: vecinos de mercury_shadow: {sorted(adj['mercury_shadow'])}")
     from_net_no_gate = reachable(adj, 'virtio_net_drv', removed={'mercury_gate'})
     expect(not (from_net_no_gate & twin_side), 'I19: hay un camino de la red a un gemelo que no pasa por mercury_gate')
@@ -1287,6 +1383,14 @@ LAYOUT_PAIRS = (
     ('L_BLKQ_REGION_SIZE', 'mr_blkq_resp', 'size'), ('L_FS_LOG_RING', 'mr_fs_gate_log', 'size'),
     ('L_VERDICT_RING', 'mr_shadow_verdict', 'size'), ('L_CTL_RING', 'mr_ctl_shell_fs_a2b', 'size'),
     ('L_CTL_RING', 'mr_ctl_shell_fs_b2a', 'size'),
+    # v1.3: el slot 5
+    ('L_SLOT5_GUEST_SIZE', 'mr_slot5_guest', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot5_a2b', 'size'),
+    ('L_STREAM_RING', 'mr_stream_gate_slot5_b2a', 'size'), ('L_CTL_RING', 'mr_ctl_shell_slot5_a2b', 'size'),
+    ('L_CTL_RING', 'mr_ctl_shell_slot5_b2a', 'size'),
+    # v1.3: sotTrace
+    ('L_TRACE_RING', 'mr_trace_fs', 'size'), ('L_EVENTS_SIZE', 'mr_trace_zcore_events', 'size'),
+    ('L_EVENTS_SIZE', 'mr_trace_orch_events', 'size'), ('L_EVENTS_SIZE', 'mr_shadow_events', 'size'),
+    ('L_CTL_RING', 'mr_ctl_shell_trace_a2b', 'size'), ('L_CTL_RING', 'mr_ctl_shell_trace_b2a', 'size'),
     # v0.4: el slot 2 y su gemelo
     ('L_GUEST_SIZE', 'mr_slot2_guest', 'size'), ('L_TWIN_GUEST_SIZE', 'mr_twin2_guest', 'size'),
     ('L_STREAM_RING', 'mr_stream_gate_slot2_a2b', 'size'), ('L_STREAM_RING', 'mr_stream_gate_slot2_b2a', 'size'),
@@ -1444,12 +1548,12 @@ def main():
             profile.board_name, ' y contra el del %s de este host' % profile.board['QEMU'] if isinstance(live, DeviceTree)
             else '; contra el de QEMU: OMITIDA (%s)' % live))
     failed = run('el escritorio', lambda root: check(root, aarch64), lambda n=0: load(n, aarch64), MUTANTS,
-                 'check_sdf: ok, escritorio unificado en qemu_virt_aarch64 (22 invariantes, 3 de placa, %d constantes de layout y '
+                 'check_sdf: ok, escritorio unificado en qemu_virt_aarch64 (23 invariantes, 3 de placa, %d constantes de layout y '
                  'device tree, ' % len(aarch64.layout_pairs) + '%d de %d mutantes detectados)')
     failed = failed or run('el perfil nanoVM', nano_check, nano_load, NANO_MUTANTS,
                            'check_sdf: ok, perfil nanoVM (9 invariantes, layout y device tree, %d de %d mutantes detectados)')
     return failed or run('el escritorio en RISC-V', lambda root: check(root, riscv64), lambda n=0: load(n, riscv64), RISCV_MUTANTS,
-                         'check_sdf: ok, escritorio sin slot 1 en qemu_virt_riscv64 (22 invariantes, R1 y R2, 3 de placa, %d constantes '
+                         'check_sdf: ok, escritorio sin slot 1 en qemu_virt_riscv64 (23 invariantes, R1 y R2, 3 de placa, %d constantes '
                          'de layout y device tree, ' % len(riscv64.layout_pairs) + '%d de %d mutantes detectados)')
 
 

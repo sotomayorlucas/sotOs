@@ -34,8 +34,8 @@ def main():
     q = nano.NanoQemu()
     took, bad = [], []
     try:
-        q.wait_serial('mercury_gate: listo', 90)
-        q.wait_serial('Consola de operador', 60)
+        q.wait_serial('mercury_gate: listo', 90, split_ok=True)
+        q.wait_serial('Consola de operador', 60, split_ok=True)
         nano.wait_guest_ready(q, 0, timeout=240)
         for turn in range(1, times + 1):
             wrote = exchange(q, [WRITE_100, READ_100])[1] == WRITTEN

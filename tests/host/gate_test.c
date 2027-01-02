@@ -46,6 +46,7 @@
 #include "gate_slot2_pk.h"
 #include "gate_slot3_pk.h"
 #include "gate_slot4_pk.h"
+#include "gate_slot5_pk.h"
 #include "modbus_tcp_request.h"
 #include "modbus_tcp_response.h"
 #include "dnp3_request.h"
@@ -53,16 +54,18 @@
 #include "proto.h"
 #include "resp_request.h"
 #include "resp_wire.h"
+#include "http_request.h"
+#include "http_wire.h"
 
 /* Lo que el gate exporta como PD. */
-extern uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr,
+extern uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, slot5_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr,
     shadow_events_vaddr, fs_log_vaddr, shadow_verdict_vaddr;
 void init(void);
 void notified(microkit_channel ch);
 
 /* Canales del gate en el SDF (mercury/gate/gate.c). */
 enum { CH_NET = 1, CH_SHADOW = 2, CH_SLOT0 = 3, CH_SHELL = 4, CH_COMPOSITOR = 5, CH_UI = 6, CH_SLOT1 = 7, CH_FS = 8,
-       CH_SLOT2 = 9, CH_SLOT3 = 10, CH_SLOT4 = 11 };
+       CH_SLOT2 = 9, CH_SLOT3 = 10, CH_SLOT4 = 11, CH_SLOT5 = 12 };
 
 unsigned stub_notified[STUB_MAX_CHANNELS];
 
@@ -78,7 +81,7 @@ static const uint8_t ILLEGAL_FUNCTION[] = { 0, 2, 0, 0, 0, 3, 1, 0x86, 1 };
 /* Los vecinos del gate                                                */
 /* ------------------------------------------------------------------ */
 
-#define NSLOTS 5
+#define NSLOTS 6
 static sot_duplex_t net_end, slot_end[NSLOTS], shell_end;
 static sot_ring_t tap_end;
 static sot_ring_t fs_end;           /* la prueba hace de sotfs: consume la evidencia */
@@ -149,7 +152,7 @@ static void net_data(uint16_t conn, const uint8_t *msg, uint32_t len)
     send_record(&net_end, CH_NET, SOT_STREAM_DATA, conn, msg, len);
 }
 
-static const microkit_channel slot_channel[NSLOTS] = { CH_SLOT0, CH_SLOT1, CH_SLOT2, CH_SLOT3, CH_SLOT4 };
+static const microkit_channel slot_channel[NSLOTS] = { CH_SLOT0, CH_SLOT1, CH_SLOT2, CH_SLOT3, CH_SLOT4, CH_SLOT5 };
 
 /* El id global (el que usan net_stack y el gate) del lugar `place` del cupo de `slot`. */
 static uint16_t net_id(int slot, unsigned place)
@@ -161,6 +164,7 @@ static uint16_t net_id(int slot, unsigned place)
 #define S1 net_id(1, 0)     /* la primera conexión del slot 1 */
 #define S2 net_id(2, 0)     /* la primera conexión del slot 2 (DNP3) */
 #define S3 net_id(3, 0)     /* la primera conexión del slot 3 (RESP) */
+#define S5 net_id(5, 0)     /* la primera conexión del slot 5 (HTTP) */
 
 static void slot_send(int slot, uint8_t type, uint16_t conn, const uint8_t *msg, uint32_t len)
 {
@@ -215,6 +219,7 @@ static void setup(bool with_others)
     void *slot2 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *slot3 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *slot4 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
+    void *slot5 = region(SOT_DUPLEX_SPAN(L_STREAM_RING));
     void *ctl = region(SOT_DUPLEX_SPAN(L_CTL_RING));
     void *tap = region(L_TAP_RING + SOT_RING_ACK_BYTES);
     void *fs_log = region(L_FS_LOG_RING + SOT_RING_ACK_BYTES);
@@ -225,6 +230,7 @@ static void setup(bool with_others)
     slot2_vaddr = with_others ? (uintptr_t)slot2 : 0;
     slot3_vaddr = with_others ? (uintptr_t)slot3 : 0;
     slot4_vaddr = with_others ? (uintptr_t)slot4 : 0;
+    slot5_vaddr = with_others ? (uintptr_t)slot5 : 0;
     fs_log_vaddr = with_others ? (uintptr_t)fs_log : 0;
     shadow_verdict_vaddr = (uintptr_t)verdict;
     sot_ring_init(&verdict_end, verdict, L_VERDICT_RING);
@@ -241,6 +247,7 @@ static void setup(bool with_others)
     sot_duplex_open(&slot_end[2], slot2, L_STREAM_RING, 1);
     sot_duplex_open(&slot_end[3], slot3, L_STREAM_RING, 1);
     sot_duplex_open(&slot_end[4], slot4, L_STREAM_RING, 1);
+    sot_duplex_open(&slot_end[5], slot5, L_STREAM_RING, 1);
     sot_duplex_open(&shell_end, ctl, L_CTL_RING, 0);
     sot_ring_attach(&tap_end, tap, L_TAP_RING);
     sot_ring_attach(&fs_end, fs_log, L_FS_LOG_RING);
@@ -249,6 +256,7 @@ static void setup(bool with_others)
     receiver(&slot_rx[2], "sotos/slot/2", mc_gate_slot2_public, DNP3_REQUEST_V2_GRAMMAR_HASH);
     receiver(&slot_rx[3], "sotos/slot/3", mc_gate_slot3_public, RESP_REQUEST_V1_GRAMMAR_HASH);
     receiver(&slot_rx[4], "sotos/slot/4", mc_gate_slot4_public, MODBUS_TCP_REQUEST_V1_GRAMMAR_HASH);
+    receiver(&slot_rx[5], "sotos/slot/5", mc_gate_slot5_public, HTTP_REQUEST_V1_GRAMMAR_HASH);
 }
 
 /* ------------------------------------------------------------------ */
@@ -266,7 +274,7 @@ static void test_routing_by_port(void)
     CHECK(b.got && b.header.type == SOT_STREAM_OPEN && b.header.conn == 0,
           "una conexion a :5020 se abre en el slot 1, que la ve como la primera de SU cupo");
     CHECK(!take_record(&slot_end[0]).got, "y el slot 0 no se entera");
-    net_open(net_id(0, 2), 8080);
+    net_open(net_id(0, 2), 8081);
     record_t refused = take_record(&net_end);
     CHECK(refused.got && refused.header.type == SOT_STREAM_CLOSE && refused.header.conn == net_id(0, 2),
           "una conexion a un puerto sin slot se cierra hacia la red");
@@ -322,7 +330,7 @@ static void test_attenuation_per_slot(void)
     CHECK(page->nslots == L_SLOT_COUNT && page->slot_attenuation[0] == (SOT_ATT_READ | SOT_ATT_WRITE)
           && page->slot_attenuation[1] == SOT_ATT_READ && page->attenuation == (SOT_ATT_READ | SOT_ATT_WRITE),
           "la pagina de estado publica la atenuacion de cada slot");
-    CHECK(strstr(ask_gate(SOT_CTL_ATTENUATE, 5, SOT_ATT_READ), "invalidos") != NULL, "atenuar un slot que no existe se rechaza");
+    CHECK(strstr(ask_gate(SOT_CTL_ATTENUATE, L_SLOT_COUNT, SOT_ATT_READ), "invalidos") != NULL, "atenuar un slot que no existe se rechaza");
     ask_gate(SOT_CTL_ATTENUATE, 1, SOT_ATT_READ | SOT_ATT_WRITE);
 }
 
@@ -703,6 +711,8 @@ static void test_quota_isolation(void)
             net_data(net_id(other, L_SLOT_CONNS - 1), DNP3_READ_CLASS0, sizeof DNP3_READ_CLASS0);
         } else if (other == 3) {
             net_data(net_id(other, L_SLOT_CONNS - 1), (const uint8_t *)"*1\r\n$4\r\nPING\r\n", 14);
+        } else if (other == 5) {
+            net_data(net_id(other, L_SLOT_CONNS - 1), (const uint8_t *)"GET / HTTP/1.1\r\nHost: a\r\n\r\n", 27);
         } else {
             net_data(net_id(other, L_SLOT_CONNS - 1), READ_0_2, sizeof READ_0_2);
         }
@@ -773,7 +783,7 @@ static void test_epochs(void)
     CHECK(!take_record(&slot_end[0]).got && !take_record(&net_end).got, "lo tardio de net_stack tampoco llega al slot ni corta nada");
 
     /* El gate le contesta a net_stack con la época que recibió, también cuando rechaza. */
-    net_open(net_id(0, 1), 8080);
+    net_open(net_id(0, 1), 8081);
     record_t refused = take_record(&net_end);
     CHECK(refused.got && refused.header.type == SOT_STREAM_CLOSE && refused.header.epoch == net_epoch[net_id(0, 1)],
           "el rechazo de una conexion sin slot lleva la epoca de esa conexion");
@@ -1446,6 +1456,270 @@ static void test_resp(void)
     drain_all();
 }
 
+/* ------------------------------------------------------------------ */
+/* HTTP en el slot 5: el cuarto protocolo (v1.3)                       */
+/* ------------------------------------------------------------------ */
+
+#define GET_ROOT "GET / HTTP/1.1\r\nHost: planta\r\n\r\n"
+#define HEAD_ROOT "HEAD / HTTP/1.1\r\nHost: planta\r\n\r\n"
+#define POST_NOTE "POST /api/v1/notes HTTP/1.1\r\nHost: planta\r\nContent-Length: 4\r\n\r\nhola"
+#define POST_LOGIN "POST /login HTTP/1.1\r\nHost: planta\r\nContent-Length: 29\r\n\r\nuser=admin&pass=tr0ub4dor%263"
+#define OK_2 "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+
+static void http_net(const char *text)
+{
+    net_data(S5, (const uint8_t *)text, (uint32_t)strlen(text));
+}
+
+static void http_slot(const char *text)
+{
+    slot_send(5, SOT_STREAM_DATA, 0, (const uint8_t *)text, (uint32_t)strlen(text));
+}
+
+static void reopen_slot5(void)
+{
+    net_open(S5, L_SLOT5_PORT);
+    drain_all();
+    sync_receiver(5);
+}
+
+/* El evento anterior al último: cuando el gate corta, el último es el cierre de la conexión y el
+ * anterior dice por qué. */
+static sot_mev_t event_before_close(void)
+{
+    const sot_mev_log_t *log = (const sot_mev_log_t *)events_vaddr;
+    return log->ev[(log->widx - 2) % log->cap];
+}
+
+/* Lo que salió hacia la red empieza con `text`. */
+static bool net_starts(const char *text)
+{
+    record_t r = take_record(&net_end);
+    return r.got && r.header.type == SOT_STREAM_DATA && r.header.len >= strlen(text) && !memcmp(r.payload, text, strlen(text));
+}
+
+/* Saca de lo que el gate le mandó a sotfs la última carga de un señuelo (sot/evidence.h). */
+static bool last_payload(sot_payload_t *head, uint8_t *bytes)
+{
+    uint8_t rec[sizeof(sot_evid_hdr_t) + SOT_MREPRO_MAX];
+    bool found = false;
+    int n;
+    while ((n = sot_ring_get_rec(&fs_end, rec, sizeof rec)) > 0) {
+        sot_evid_hdr_t h;
+        memcpy(&h, rec, sizeof h);
+        if (h.kind != SOT_EVID_PAYLOAD || h.len < sizeof *head || (size_t)n != sizeof h + h.len) continue;
+        memcpy(head, rec + sizeof h, sizeof *head);
+        memcpy(bytes, rec + sizeof h + sizeof *head, h.len - sizeof *head);
+        found = h.len == sizeof *head + head->len;
+    }
+    return found;
+}
+
+static void test_http(void)
+{
+    const uint8_t *payload;
+    size_t len;
+    sot_payload_t lure;
+    static uint8_t lure_bytes[SOT_MREPRO_MAX];
+
+    /* Pasa, y vuelve. */
+    reopen_slot5();
+    http_net(GET_ROOT);
+    record_t capsule = take_record(&slot_end[5]);
+    CHECK(capsule.got && open_as(5, &capsule, &payload, &len) == MC_CAP_OK && len == sizeof GET_ROOT - 1 && !memcmp(payload, GET_ROOT, len),
+          "HTTP: un GET llega al slot 5 en una capsula, tal como vino");
+    CHECK(last_event().kind == SOT_MEV_ACCEPT && last_event().slot == 5 && last_event().fc == HTTP_OP_GET, "y queda en la bitacora, con su metodo");
+    http_slot(OK_2);
+    CHECK(net_sees(OK_2), "su respuesta sale");
+    http_net(POST_NOTE);
+    CHECK(got_data(5), "un POST con su cuerpo tambien pasa");
+    http_slot("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n");
+    CHECK(net_sees("HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n"), "y su respuesta");
+    /* Un pedido puede llegar en pedazos, como lo parte TCP: se entrega cuando está entero. */
+    net_data(S5, (const uint8_t *)POST_NOTE, 30);
+    CHECK(!got_data(5), "medio pedido no se entrega");
+    net_data(S5, (const uint8_t *)POST_NOTE + 30, sizeof POST_NOTE - 1 - 30);
+    CHECK(got_data(5), "y el resto lo completa");
+    http_slot(OK_2);
+    drain_all();
+
+    /* La forma de la respuesta depende del pedido. */
+    http_net(HEAD_ROOT);
+    CHECK(got_data(5), "un HEAD pasa");
+    http_slot("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n");
+    CHECK(net_sees("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n"), "su respuesta no trae Content-Length ni cuerpo, y sale");
+    http_net(HEAD_ROOT);
+    drain_all();
+    http_slot(OK_2);
+    CHECK(net_sees(NULL) && event_before_close().kind == SOT_MEV_EGRESS_REJECT, "una respuesta con cuerpo a un HEAD no sale: se corta");
+    reopen_slot5();
+    http_net(GET_ROOT);
+    drain_all();
+    http_slot("HTTP/1.1 200 OK\r\n\r\n");
+    CHECK(net_sees(NULL), "y una sin Content-Length a un GET tampoco");
+    static const char *const bad_replies[] = {
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "HTTP/1.1 100 Continue\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.0 200 OK\r\nContent-Length: 0\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nContent-Length: 0\r\n\r\n",
+    };
+    for (unsigned i = 0; i < sizeof bad_replies / sizeof bad_replies[0]; i++) {
+        reopen_slot5();
+        http_net(GET_ROOT);
+        drain_all();
+        http_slot(bad_replies[i]);
+        CHECK(net_sees(NULL), bad_replies[i]);
+    }
+    reopen_slot5();
+    http_slot(OK_2);
+    CHECK(net_sees(NULL), "una respuesta que nadie pidio no sale");
+
+    /* Lo que la frontera no deja pasar, y por qué. Nada de esto llega al slot. */
+    static const struct { const char *ask; uint16_t status; const char *what; } bad[] = {
+        { "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_TE_AND_CL,
+          "HTTP: Transfer-Encoding con Content-Length, las dos maneras de decir donde termina" },
+        { "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_TRANSFER, "HTTP: Transfer-Encoding solo" },
+        { "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx", PROTO_E_STAGE + HTTP_WIRE_E_LENGTH, "HTTP: dos Content-Length" },
+        { "POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 01\r\n\r\nx", PROTO_E_STAGE + HTTP_WIRE_E_LENGTH, "HTTP: un Content-Length con un cero adelante" },
+        { "GET / HTTP/1.1\r\nHost: a\r\n X-Plegada: 1\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_FOLD, "HTTP: una cabecera plegada" },
+        { "GET / HTTP/1.1\r\nHost : a\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_HEADER, "HTTP: un espacio antes de los dos puntos" },
+        { "GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_HOST, "HTTP: dos Host" },
+        { "GET / HTTP/1.1\r\nX: 1\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_HOST, "HTTP: sin Host" },
+        { "GET / HTTP/1.0\r\nHost: a\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_VERSION, "HTTP: otra version" },
+        { "GET http://otro/ HTTP/1.1\r\nHost: a\r\n\r\n", PROTO_E_STAGE + HTTP_WIRE_E_TARGET, "HTTP: un destino que no esta en forma de origen" },
+        { "OPTIONS / HTTP/1.1\r\nHost: a\r\n\r\n", COMIC_E_ENUM, "HTTP: un metodo que no es de los seis" },
+        { "GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nx", COMIC_E_WHERE, "HTTP: un GET con cuerpo" },
+    };
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        reopen_slot5();
+        http_net(bad[i].ask);
+        const sot_mev_log_t *log = (const sot_mev_log_t *)events_vaddr;
+        sot_mev_t rejected = log->ev[(log->widx - 2) % log->cap];
+        CHECK(rejected.kind == SOT_MEV_REJECT && rejected.status == bad[i].status && !got_data(5) && net_sees(NULL), bad[i].what);
+    }
+    /* El contrabando clásico: el segundo pedido escondido en lo que el primero dice que es su cuerpo. */
+    reopen_slot5();
+    http_net("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 37\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /admin HTTP/1.1\r\nHost: a\r\n\r\n");
+    CHECK(!got_data(5) && net_sees(NULL) && event_before_close().status == PROTO_E_STAGE + HTTP_WIRE_E_TE_AND_CL,
+          "HTTP: el pedido escondido en el cuerpo de otro no llega al slot, ni entero ni en partes");
+    /* El mismo, con el largo en cero: la frontera corta en el primero y el escondido queda atrás, como
+     * otro pedido. No importa: el primero ya cortó la conexión y lo que sigue no se mira. */
+    reopen_slot5();
+    http_net("POST / HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /admin HTTP/1.1\r\nHost: a\r\n\r\n");
+    CHECK(!got_data(5) && net_sees(NULL) && !take_record(&net_end).got, "ni cuando el largo dice cero y el escondido viene pegado atras");
+    reopen_slot5();
+    static char long_request[400];
+    memset(long_request, 'a', sizeof long_request - 1);
+    memcpy(long_request, "GET /", 5);
+    http_net(long_request);
+    CHECK(!got_data(5) && net_sees(NULL) && event_before_close().kind == SOT_MEV_FRAMING, "HTTP: un pedido que no entra en el limite se corta");
+
+    /* De a un pedido: con uno sin contestar, otro corta la conexión y no se contesta nada. */
+    reopen_slot5();
+    http_net(GET_ROOT);
+    CHECK(got_data(5), "HTTP: el primero pasa");
+    unsigned long out_of_turn = slot_counter(5, "fuera de secuencia ");
+    http_net(GET_ROOT);
+    CHECK(!got_data(5) && net_sees(NULL), "otro sin esperar la respuesta se corta");
+    CHECK(slot_counter(5, "fuera de secuencia ") == out_of_turn + 1, "y se cuenta en su slot");
+
+    /* Solo lectura, en vivo: de los seis métodos pasan dos. */
+    ask_gate(SOT_CTL_ATTENUATE, 5, SOT_ATT_READ);
+    reopen_slot5();
+    http_net(GET_ROOT);
+    CHECK(got_data(5), "solo lectura: GET pasa");
+    http_slot(OK_2);
+    drain_all();
+    http_net(HEAD_ROOT);
+    CHECK(got_data(5), "y HEAD");
+    http_slot("HTTP/1.1 200 OK\r\n\r\n");
+    drain_all();
+    static const char *const writes[] = { "POST", "PUT", "DELETE", "PATCH" };
+    for (unsigned i = 0; i < 4; i++) {
+        char ask[96];
+        snprintf(ask, sizeof ask, "%s /api/v1/notes HTTP/1.1\r\nHost: planta\r\n\r\n", writes[i]);
+        http_net(ask);
+        CHECK(!got_data(5) && net_sees("HTTP/1.1 405 Method Not Allowed\r\nAllow: GET, HEAD\r\nContent-Length: 0\r\n\r\n"), writes[i]);
+        CHECK(last_event().kind == SOT_MEV_ATTENUATED && last_event().slot == 5, "queda registrado como atenuado");
+    }
+    http_net(GET_ROOT);
+    CHECK(got_data(5), "y la conexion sigue: lo que el gate contesto no fue un paso de la sesion");
+    /* Con ese GET sin contestar, un POST que la atenuación frenaría. La negativa del gate llegaría
+     * antes que la respuesta del slot y el cliente se la asignaría al GET: no se contesta, se corta. */
+    http_net(POST_NOTE);
+    CHECK(!got_data(5) && net_sees(NULL), "con un pedido sin contestar, el gate no contesta una negativa por su cuenta: corta");
+    ask_gate(SOT_CTL_ATTENUATE, 5, SOT_ATT_READ | SOT_ATT_WRITE);
+
+    /* Deception. */
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_DECEPTION, 0);
+    ask_gate(SOT_CTL_ATTENUATE, 5, 0);
+    reopen_slot5();
+    while (sot_ring_get_rec(&fs_end, lure_bytes, sizeof lure_bytes) > 0) {
+    }
+    http_net("GET /login HTTP/1.1\r\nHost: planta\r\n\r\n");
+    CHECK(net_starts("HTTP/1.1 200 OK\r\nServer: nginx\r\n") && !got_data(5), "deception: /login muestra su formulario, y el slot no se entera");
+    http_net("GET /admin HTTP/1.1\r\nHost: planta\r\n\r\n");
+    CHECK(net_starts("HTTP/1.1 401 Unauthorized\r\n"), "/admin pide credenciales");
+    http_net("GET /api/v1/status HTTP/1.1\r\nHost: planta\r\n\r\n");
+    CHECK(net_starts("HTTP/1.1 200 OK\r\n"), "/api/v1/status contesta su estado");
+    http_net("HEAD /login HTTP/1.1\r\nHost: planta\r\n\r\n");
+    CHECK(net_sees("HTTP/1.1 200 OK\r\nServer: nginx\r\nContent-Type: text/html\r\n\r\n"), "el señuelo a un HEAD no lleva cuerpo ni Content-Length");
+    http_net(POST_LOGIN);
+    sot_mev_t decoy = last_event();
+    CHECK(net_starts("HTTP/1.1 200 OK\r\n") && !got_data(5) && decoy.kind == SOT_MEV_DECOY_WRITE && decoy.slot == 5,
+          "quien manda credenciales a /login recibe un rechazo creible");
+    CHECK(last_payload(&lure, lure_bytes) && lure.magic == SOT_PAYLOAD_MAGIC && lure.slot == 5 && lure.kind == SOT_MEV_DECOY_WRITE
+          && lure.event_seq == decoy.seq && lure.len == sizeof POST_LOGIN - 1 && !memcmp(lure_bytes, POST_LOGIN, lure.len) && lure.mount == 0,
+          "y lo que mando va entero a sotfs, con el numero de su evento: la clave que probo esta ahi");
+    CHECK(decoy.len == sizeof POST_LOGIN - 1 && !memcmp(decoy.head, POST_LOGIN, sizeof decoy.head), "el evento lleva los primeros 32 bytes del mismo mensaje");
+    http_net("OPTIONS / HTTP/1.1\r\nHost: planta\r\n\r\n");
+    CHECK(net_starts("HTTP/1.1 405 Not Allowed\r\n"), "un metodo que no va recibe 405, y la conexion sigue");
+    http_net("GET /login HTTP/1.1\r\nHost: planta\r\n\r\n");
+    CHECK(net_starts("HTTP/1.1 200 OK\r\n"), "sigue");
+    http_net("GET / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\nabc");
+    CHECK(net_starts("HTTP/1.1 400 Bad Request\r\nServer: nginx\r\nConnection: close\r\n") && net_sees(NULL),
+          "a un pedido mal formado: 400, avisa que cierra, y el gate cierra");
+    CHECK(last_payload(&lure, lure_bytes) && lure.kind == SOT_MEV_DECOY && lure.status == PROTO_E_STAGE + HTTP_WIRE_E_TE_AND_CL,
+          "ese intento tambien queda guardado entero, con el motivo del rechazo");
+    reopen_slot5();
+    http_net(long_request);
+    CHECK(net_starts("HTTP/1.1 431 Request Header Fields Too Large\r\n") && net_sees(NULL) && !got_data(5),
+          "a lo que no entra en un mensaje: 431, y se cierra");
+    CHECK(last_payload(&lure, lure_bytes) && lure.status == 11 && lure.len == SOT_PAYLOAD_MAX && !memcmp(lure_bytes, long_request, lure.len),
+          "y queda guardado lo que llego hasta el limite");
+    /* Con el slot abierto, deception no cambia lo que pasa: lo que el contrato acepta va al slot. */
+    ask_gate(SOT_CTL_ATTENUATE, 5, SOT_ATT_READ);
+    reopen_slot5();
+    http_net("GET /admin HTTP/1.1\r\nHost: planta\r\n\r\n");
+    CHECK(got_data(5), "deception con el slot en solo lectura: un GET va al slot de verdad, tambien a /admin");
+    http_net(POST_LOGIN);
+    CHECK(!got_data(5) && net_sees(NULL), "y con ese GET sin contestar, el señuelo al POST tampoco se adelanta: se corta");
+    ask_gate(SOT_CTL_ATTENUATE, 5, SOT_ATT_READ | SOT_ATT_WRITE);
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 0, 0), "contrato http") != NULL, "`mercury status` muestra el contrato del slot 5");
+    CHECK(strstr(ask_gate(SOT_CTL_STATUS, 6, 0), "tabla de senuelos: panel-web") != NULL, "y su detalle, la tabla de senuelos");
+    drain_all();
+}
+
+/* RESP tampoco numera sus respuestas: la misma regla de orden vale para el slot 3 (v1.3). */
+static void test_resp_answers_in_order(void)
+{
+    static const char ping[] = "*1\r\n$4\r\nPING\r\n";
+    ask_gate(SOT_CTL_ATTENUATE, 3, SOT_ATT_READ);
+    reopen_slot3();
+    resp_net(ping);
+    CHECK(got_data(3), "RESP: un PING pasa y queda esperando su respuesta");
+    resp_net(SET_CMD(K_COLOR, V_AZUL));
+    CHECK(!got_data(3) && net_sees(NULL), "un SET que la atenuacion frenaria, con el PING sin contestar: no se contesta el error por adelantado, se corta");
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_DECEPTION, 0);
+    reopen_slot3();
+    resp_net(ping);
+    CHECK(got_data(3), "en deception, igual: el PING pasa");
+    resp_net("*1\r\n+PING\r\n");
+    CHECK(!got_data(3) && net_sees(NULL), "y el señuelo a un pedido mal formado tampoco se adelanta a esa respuesta");
+    ask_gate(SOT_CTL_SET_PROFILE, SOT_PROFILE_HARDENING, 0);
+    ask_gate(SOT_CTL_ATTENUATE, 3, SOT_ATT_READ | SOT_ATT_WRITE);
+    drain_all();
+}
+
 static void test_absent_slot(void)
 {
     net_open(S1, L_SLOT1_PORT);
@@ -1505,6 +1779,8 @@ int main(int argc, char **argv)
         test_dnp3_decoys();
         test_dnp3_mrepro();
         test_resp();
+        test_resp_answers_in_order();
+        test_http();
     }
     printf("gate_test%s: %s\n", without_slot1 ? " sin-slot1" : "", fails ? "FALLA" : "ok");
     return fails ? 1 : 0;

@@ -197,6 +197,7 @@ const gate_proto_t proto_resp = {
     .length_offset = 1,
     .skips_unanswered = false,
     .reject_answers_unchecked = false,
+    .answers_in_order = true,
     .machine = &one_at_a_time,
     .frame = resp_frame_size,
     .request = resp_request,

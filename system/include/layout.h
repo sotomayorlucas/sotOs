@@ -42,26 +42,37 @@
  *   slot 2  LucAs     (lucas_slot_2)     :20000   DNP3 (el puerto que le asigna IANA)
  *   slot 3  LucAs     (lucas_slot_3)     :6379    RESP (el puerto de Redis)
  *   slot 4  dAVE      (dave_slot_4)      :5030    Modbus/TCP (solo donde la placa tiene dAVE)
+ *   slot 5  LucAs     (lucas_slot_5)     :8080    HTTP/1.1 (v1.3)
  * Qué protocolo habla cada uno lo declara la tabla de mercury_gate, no este archivo.
  * En QEMU, el Makefile publica :502 en 127.0.0.1:15020, :5020 en 127.0.0.1:25020,
- * :20000 en 127.0.0.1:35020, :6379 en 127.0.0.1:45020 y :5030 en 127.0.0.1:55020. */
-#define L_SLOT_COUNT        5
+ * :20000 en 127.0.0.1:35020, :6379 en 127.0.0.1:45020, :5030 en 127.0.0.1:55020 y
+ * :8080 en 127.0.0.1:58080. */
+#define L_SLOT_COUNT        6
 #define L_SLOT0_PORT        502
 #define L_SLOT1_PORT        5020
 #define L_SLOT2_PORT        20000
 #define L_SLOT3_PORT        6379
 #define L_SLOT4_PORT        5030
-#define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT, L_SLOT2_PORT, L_SLOT3_PORT, L_SLOT4_PORT }
+#define L_SLOT5_PORT        8080
+#define L_SLOT_PORTS        { L_SLOT0_PORT, L_SLOT1_PORT, L_SLOT2_PORT, L_SLOT3_PORT, L_SLOT4_PORT, L_SLOT5_PORT }
 
 /* Qué slots son SEÑUELOS, y a qué se parecen por la red (v1.2; drivers/net_stack/persona.h).
  * Un slot de producción (L_PERSONA_NONE) no hace nada para parecer otra cosa: su pila de red sale
- * como es. Los slots 0, 1 y 2 son de producción. El 3 (el caché) se muestra como un servidor Linux
- * y el 4 (el tanque), como un PLC. */
+ * como es. Los slots 0, 1, 2 y 5 son de producción. El 3 (el caché) se muestra como un servidor
+ * Linux y el 4 (el tanque), como un PLC. */
 #define L_PERSONA_NONE      0
 #define L_PERSONA_LINUX     1
 #define L_PERSONA_WINDOWS   2
 #define L_PERSONA_PLC       3
-#define L_SLOT_PERSONAS     { L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_LINUX, L_PERSONA_PLC }
+#define L_SLOT_PERSONAS     { L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_NONE, L_PERSONA_LINUX, L_PERSONA_PLC, L_PERSONA_NONE }
+
+/* La dirección IP de cada slot (v1.3). Los de producción comparten la de siempre, L_NET_IP. Cada
+ * slot señuelo tiene la suya: desde la red es otro host, que contesta solo en su puerto y con la
+ * huella de su perfil. Todas están en la red de L_NET_IP y salen por la misma placa. */
+#define L_DECOY3_IP         "10.0.2.16"
+#define L_DECOY4_IP         "10.0.2.17"
+#define L_SLOT_IPS          { L_NET_IP, L_NET_IP, L_NET_IP, L_DECOY3_IP, L_DECOY4_IP, L_NET_IP }
+#define L_NET_MASK          "255.255.255.0"
 
 /* Cupo de conexiones: cada slot tiene L_SLOT_CONNS lugares PROPIOS, en net_stack y en
  * el gate. Quien llena los de un puerto no ocupa ninguno del otro. Entre net_stack y
@@ -136,6 +147,7 @@
 #define L_INPUT_RING   0x2000ull    /* eventos de entrada (simple) */
 #define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch */
 #define L_FS_LOG_RING  0x7000ull    /* evidencia mercury_gate -> sotfs (simple, sot/evidence.h) */
+#define L_TRACE_RING   0x7000ull    /* registros sot_trace -> sotfs (simple, sot/trace.h) */
 
 /* ---- Mercury ---- */
 #define L_TAP_RING     0xF000ull    /* tap de Shadow Twin (simple) */
@@ -150,6 +162,8 @@
 #define L_SLOT3_GUEST_SIZE 0x400000ull  /* 4 MiB: su programa no usa el heap */
 /* ---- slot 4 (dAVE) ---- */
 #define L_SLOT4_GUEST_SIZE 0x400000ull  /* 4 MiB: imagen + trampolines + heap + pila */
+/* ---- slot 5 (lucAs) ---- */
+#define L_SLOT5_GUEST_SIZE 0x400000ull  /* 4 MiB: su programa tampoco usa el heap */
 
 /* ---- slot 1 (nanoVM de sotHyper) ----
  * Su disposición (RAM del invitado, dispositivos emulados, subred del túnel) está en

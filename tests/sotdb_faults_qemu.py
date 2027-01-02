@@ -84,8 +84,10 @@ def populate():
         sotsh(q, 'fs put nota ' + NOTE, 'no-hay-eco-en-el-serie', timeout=3)
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
         check('sus .mrepro estan en sotDB', [m['input'] for m in shown] == [bad_request(0x1101), bad_request(0x1102)], shown)
+        time.sleep(2)                       # que sotTrace termine de guardar lo suyo: desde v1.3 sotDB tiene otro escritor
         verified = verify(q)
-        check('y el arbol verifica', len(verified) == 1 and verified[0]['ok'] and verified[0]['gen'] == 3, verified)
+        check('y el arbol verifica: por lo menos tres transacciones (dos .mrepro y el blob; las demas son de sotTrace)',
+              len(verified) == 1 and verified[0]['ok'] and verified[0]['gen'] >= 3, verified)
     finally:
         q.close()
     return sotfs_image.read_db(DISK)
@@ -125,10 +127,10 @@ def killed_mid_write(base):
         opened = db_line(q)
         check('la base abre donde habia quedado', opened and (opened['gen'], opened['root']) == (base.gen, base.root.hex()), opened)
         check('un tercer .mrepro, confirmado antes del corte', differential(q, 0x1103))
+        time.sleep(2.5)                     # que la bitácora y sotTrace terminen de escribir lo de ese pedido
         confirmed = verify(q)
-        check('`fs verify` lo ve: una generacion mas', len(confirmed) == 1 and confirmed[0]['ok'] and confirmed[0]['gen'] == base.gen + 1,
+        check('`fs verify` lo ve: la generacion avanzo', len(confirmed) == 1 and confirmed[0]['ok'] and confirmed[0]['gen'] > base.gen,
               confirmed)
-        time.sleep(1.5)                     # que la bitácora termine de escribir sus eventos
         burst = threading.Thread(target=lambda: [exchange(q, bad_request(0x2200 + i), wait=1.0) for i in range(8)])
         burst.start()
         in_flight = watch_and_kill(q, KILLED, zone_offset, timeout=25)
@@ -147,12 +149,13 @@ def reopened_after_kill(base, confirmed):
     burst = [bad_request(0x2200 + i) for i in range(8)]
     check('el lector independiente encuentra una generacion entera: cada pagina verifica desde la raiz',
           db.tree_pages and len(records) > 0, len(db.tree_pages))
-    check('es la ultima confirmada antes del corte, o la de la transaccion que se estaba escribiendo si su superbloque llego',
-          confirmed and db.gen in (confirmed['gen'], confirmed['gen'] + 1)
-          and (db.gen != confirmed['gen'] or db.root.hex() == confirmed['root']), (db.gen, confirmed))
+    # Desde v1.3 la transacción que se estaba escribiendo puede ser de sotTrace (los registros de la
+    # ráfaga) y no un .mrepro: por eso no se cuenta cuántas generaciones avanzó, sino que no retrocedió.
+    check('es la ultima confirmada antes del corte, o una posterior si su superbloque llego a escribirse; nunca una anterior',
+          confirmed and db.gen >= confirmed['gen'] and (db.gen != confirmed['gen'] or db.root.hex() == confirmed['root']), (db.gen, confirmed))
     check('con los tres .mrepro confirmados, y de la rafaga solo los que se llegaron a confirmar, en orden',
           found[:3] == [bad_request(0x1101), bad_request(0x1102), bad_request(0x1103)] and found[3:] == burst[:len(found) - 3]
-          and len(found) - 3 == db.gen - confirmed['gen'], found)
+          and len(found) - 3 <= db.gen - confirmed['gen'], found)
     check('y el blob de antes del corte', db.blobs() == {'nota': NOTE.encode()}, db.blobs())
     q = boot(KILLED)
     try:
@@ -216,8 +219,10 @@ def superblock_rollback(base, final):
         f.seek(at)
         f.write(old.read(sotfs_image.PAGE))        # lo que esa ranura tenía al terminar el paso 1
     rolled = sotfs_image.read_db(ROLLED)
-    check('para el lector independiente queda vigente la generacion anterior, entera, sin el ultimo .mrepro',
-          rolled.gen == final.gen - 1 and len(rolled.mrepros()) == len(final.mrepros()) - 1, (rolled.gen, final.gen))
+    before, after = [a for _, a in rolled.mrepros()], [a for _, a in final.mrepros()]
+    check('para el lector independiente queda vigente la generacion anterior, entera, sin la ultima transaccion',
+          rolled.gen == final.gen - 1 and rolled.root != final.root and before == after[:len(before)] and len(rolled.items) <= len(final.items),
+          (rolled.gen, final.gen, len(before), len(after)))
     q = boot(ROLLED)
     try:
         opened = db_line(q)
@@ -245,10 +250,18 @@ def old_format_disk():
     digest = hashlib.sha256(open(OLD, 'rb').read()).hexdigest()
     q = boot(OLD)
     try:
-        time.sleep(2)
+        # Se espera a que sotfs lo diga, no un tiempo fijo; y como al arrancar el renglón puede salir
+        # partido por el de otro proceso, se le pide que lo repita con el sistema quieto (`fs status`).
+        why = 'NO MONTADO: el disco tiene el formato 1 de sotFS'
+        try:
+            q.wait_serial('NO MONTADO', timeout=20, split_ok=True)
+        except TimeoutError:
+            pass
+        time.sleep(1)
         said = lines_of(q.serial(), 'sotfs: ')
-        check('sotfs no lo monta y dice por que', 'NO MONTADO: el disco tiene el formato 1 de sotFS' in said and 'montado (#' not in said,
-              said[-300:])
+        if why not in said:
+            said = lines_of(sotsh(q, 'fs status', 'sotfs: ', timeout=10), 'sotfs: ')
+        check('sotfs no lo monta y dice por que', why in said and 'montado (#' not in lines_of(q.serial(), 'sotfs: '), said[-300:])
         shown = sotsh(q, 'fs mrepro', 'sotfs: mrepro', timeout=3)
         check('no entrega nada de ese disco', mrepros(shown) == [], shown[-200:])
         check('la frontera funciona sin almacen', exchange(q, READ_0_2) == READ_OK and exchange(q, bad_request(0x6601)) == '')
@@ -286,7 +299,7 @@ def engine_panic():
     finally:
         q.close()
     left = sotfs_image.read_db(PANIC)
-    check('lo que habia confirmado antes del panico esta entero en el disco', len(left.mrepros()) == 1 and left.gen == 1, left.gen)
+    check('lo que habia confirmado antes del panico esta entero en el disco', len(left.mrepros()) == 1 and left.gen >= 1 and left.tree_pages, left.gen)
 
 
 def main():

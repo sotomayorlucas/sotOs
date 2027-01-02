@@ -86,6 +86,15 @@ def blank_disk(path, size=DISK_BYTES):
     return path
 
 
+# En una máquina lenta (los corredores de CI, por ejemplo) estas pruebas esperan más: SOTOS_SLOW es
+# por cuánto se multiplica cada espera fija y cada plazo para ver una línea en el serie. No cambia qué
+# se comprueba, solo cuánto se aguarda. Las pruebas que miden tiempos los miden con su propio reloj.
+SLOW = float(os.environ.get('SOTOS_SLOW', '1') or '1')
+if SLOW != 1:
+    _sleep = time.sleep
+    time.sleep = lambda seconds: _sleep(seconds * SLOW)
+
+
 class Qemu:
     def __init__(self, image=None, extra=None, net=True, disk=None):
         """`disk`: imagen cruda del disco de sotFS. Sin ella se usa una nueva, en blanco, que
@@ -103,16 +112,19 @@ class Qemu:
                 '-serial', 'file:' + self.serial_path,
                 '-qmp', 'unix:%s,server=on,wait=off' % self.qmp_path]
         # Un puerto del host por slot: host_port llega a :502 (slot 0), host_port1 a :5020 (slot 1)
-        # host_port2 a :20000 (slot 2, DNP3), host_port3 a :6379 (slot 3, RESP) y host_port4 a
-        # :5030 (slot 4, dAVE).
-        self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = self.host_port4 = None
+        # host_port2 a :20000 (slot 2, DNP3), host_port3 a :6379 (slot 3, RESP), host_port4 a
+        # :5030 (slot 4, dAVE) y host_port5 a :8080 (slot 5, HTTP). Los slots 3 y 4 son señuelos y
+        # desde v1.3 tienen dirección propia (L_DECOY3_IP y L_DECOY4_IP de layout.h): a ellos se
+        # llega por esa dirección.
+        self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = self.host_port4 = self.host_port5 = None
         if net:
-            self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4 = (
-                free_port() for _ in range(5))
+            self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4, self.host_port5 = (
+                free_port() for _ in range(6))
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
-                                'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-:6379,'
-                                'hostfwd=tcp:127.0.0.1:%d-:5030' % (
-                                    self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4),
+                                'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-10.0.2.16:6379,'
+                                'hostfwd=tcp:127.0.0.1:%d-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:%d-:8080' % (
+                                    self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4,
+                                    self.host_port5),
                      '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')]
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,
@@ -126,8 +138,20 @@ class Qemu:
             if time.time() > deadline:
                 raise RuntimeError('qemu no abrió QMP')
             time.sleep(0.05)
-        self.sock = socket.socket(socket.AF_UNIX)
-        self.sock.connect(self.qmp_path)
+        # El archivo del socket aparece cuando QEMU lo crea, un instante antes de que empiece a
+        # atenderlo: conectarse justo ahí da "rechazada". Se reintenta, mientras QEMU siga vivo.
+        while True:
+            self.sock = socket.socket(socket.AF_UNIX)
+            try:
+                self.sock.connect(self.qmp_path)
+                break
+            except (ConnectionRefusedError, FileNotFoundError):
+                self.sock.close()
+                if self.proc.poll() is not None:
+                    raise RuntimeError('qemu murió: ' + self.proc.stderr.read().decode())
+                if time.time() > deadline:
+                    raise
+                time.sleep(0.05)
         self.f = self.sock.makefile('rw')
         json.loads(self.f.readline())
         self.cmd('qmp_capabilities')
@@ -157,7 +181,7 @@ class Qemu:
         `split_ok` se acepta el texto partido en dos (split_pattern). Es para esperar que un PD
         haya arrancado, no para afirmar nada sobre lo que dijo."""
         pattern = split_pattern(text) if split_ok else None
-        deadline = time.time() + timeout
+        deadline = time.time() + timeout * SLOW
         while time.time() < deadline:
             s = self.serial()
             i = s.find(text, start)

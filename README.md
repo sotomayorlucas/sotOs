@@ -15,9 +15,11 @@ Hardening de código legado, deception y auditoría diferencial son perfiles de
 esa misma arquitectura. Lo que la frontera ve y lo que el auditor encuentra
 queda en disco (sotFS, y dentro de él sotDB: un almacén transaccional con
 punteros Merkle) y sobrevive a un reinicio. La frontera no está hecha a
-medida de un protocolo: gobierna Modbus/TCP, DNP3 y RESP (el de Redis) a la
-vez, cada uno con su contrato, su atenuación, sus señuelos y, si le hace falta,
-su máquina de sesión.
+medida de un protocolo: gobierna Modbus/TCP, DNP3, RESP (el de Redis) y, desde
+v1.3, un subconjunto estricto de HTTP/1.1, a la vez, cada uno con su contrato,
+su atenuación, sus señuelos y, si le hace falta, su máquina de sesión. Y lo que
+pasa queda en un solo registro, **sotTrace**: numerado, encadenado, guardado en
+sotDB y exportable como un paquete firmado que se comprueba fuera del sistema.
 
 ![Escritorio de sotOs 1.2 en QEMU](docs/img/v12_desktop.png)
 
@@ -43,7 +45,7 @@ El sistema entero, con diagramas, también está en un PDF:
 
 ## Estado
 
-**v1.2.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
+**v1.3.0.** Es un prototipo de investigación; "Clementina" es el nombre de la
 serie 1 ([hoja de versiones](docs/ROADMAP.md); qué promete no cambiar, en
 [COMPATIBILITY.md](docs/COMPATIBILITY.md)). Corre en QEMU `virt`, en
 dos arquitecturas desde el mismo árbol: aarch64 y, desde v0.5, RISC-V de 64
@@ -53,7 +55,7 @@ arquitectura ([dónde está cada diferencia](docs/ARCHITECTURE.md), sección 9).
 
 | | |
 |---|---|
-| Funciona y se prueba en cada corrida | arranque; escritorio con teclado y puntero reales (foco por clic, arrastre, ventanas apiladas); cinco slots a la vez detrás de `mercury_gate`, cada uno con su puerto, su protocolo, su clave de firma, su atenuación y su cupo de conexiones: red → Mercury → proceso Linux sobre LucAs (Modbus/TCP), red → Mercury → Linux entero en una nanoVM de sotHyper (Modbus/TCP) y red → Mercury → otro proceso sobre LucAs (DNP3, con opendnp3 sin modificar), otro más (RESP, el protocolo de Redis) y un ejecutable de consola de Windows ARM64 sobre dAVE; perfiles, con señuelos por slot en deception; desde v1.2, dos slots marcados como señuelo que por la red se muestran como otro equipo (TTL, ventana y opciones TCP, demora de las respuestas) mientras los de producción salen tal cual; Shadow Twin sobre los tres slots LucAs, con un gemelo cada uno y watchdog; la bitácora de la frontera y los `.mrepro` de Shadow Twin, de los dos protocolos, persistidos en un disco virtio-blk y leídos después de reiniciar; desde v0.6 los `.mrepro` y los blobs viven en **sotDB** (B-Tree copy-on-write con SHA-256 por página, dentro de `sotfs`), con `fs snapshot` y `fs verify`, y se prueba matando a QEMU a mitad de una escritura, cambiando un bit y volviendo atrás un superbloque; un cliente Wayland dentro de la nanoVM con sus ventanas en el escritorio, y desde v0.9 dos programas de Linux de verdad al mismo tiempo (la terminal `havoc` y el visor `swayimg`, de Alpine, sin modificar); evidencia que sale firmada y numerada (`fs export`) y programas firmados que entran por sotDB (`slot 3 load`) |
+| Funciona y se prueba en cada corrida | arranque; escritorio con teclado y puntero reales (foco por clic, arrastre, ventanas apiladas); seis slots a la vez detrás de `mercury_gate`, cada uno con su puerto, su protocolo, su clave de firma, su atenuación y su cupo de conexiones: red → Mercury → proceso Linux sobre LucAs (Modbus/TCP), red → Mercury → Linux entero en una nanoVM de sotHyper (Modbus/TCP) y red → Mercury → otro proceso sobre LucAs (DNP3, con opendnp3 sin modificar), otro más (RESP, el protocolo de Redis), un ejecutable de consola de Windows ARM64 sobre dAVE y, desde v1.3, un servidor HTTP/1.1 detrás de un contrato estricto (lo que se puede leer de dos maneras no pasa; en solo lectura, de seis métodos pasan dos); desde v1.3 también sotTrace: `trace tail`, `trace slot <n>` y `trace export` en `sotsh`, con el paquete verificado afuera por `tools/verify_forensic_bundle.py`, y en deception lo que manda quien recibe un señuelo queda entero en ese paquete; perfiles, con señuelos por slot en deception; desde v1.2, dos slots marcados como señuelo que por la red se muestran como otro equipo (TTL, ventana y opciones TCP, demora de las respuestas) mientras los de producción salen tal cual; Shadow Twin sobre los tres slots LucAs, con un gemelo cada uno y watchdog; la bitácora de la frontera y los `.mrepro` de Shadow Twin, de los dos protocolos, persistidos en un disco virtio-blk y leídos después de reiniciar; desde v0.6 los `.mrepro` y los blobs viven en **sotDB** (B-Tree copy-on-write con SHA-256 por página, dentro de `sotfs`), con `fs snapshot` y `fs verify`, y se prueba matando a QEMU a mitad de una escritura, cambiando un bit y volviendo atrás un superbloque; un cliente Wayland dentro de la nanoVM con sus ventanas en el escritorio, y desde v0.9 dos programas de Linux de verdad al mismo tiempo (la terminal `havoc` y el visor `swayimg`, de Alpine, sin modificar); evidencia que sale firmada y numerada (`fs export`) y programas firmados que entran por sotDB (`slot 3 load`) |
 | Funciona con límites que conviene leer antes | **DNP3**: un fragmento por trama; sin reensamblado ni respuestas no solicitadas; un `OPERATE` pasa solo después de su `SELECT` confirmado, sin plazo (el gate no tiene reloj), y los objetos son opacos para el contrato. Los CRC-16 no están en el contrato: los comprueba una etapa escrita a mano ([qué es generado y qué no](docs/ARCHITECTURE.md), sección 3.9). **sotFS**: una bitácora de solo agregar con CRC64, no un sistema de archivos; nada está firmado y el orquestador todavía no carga nada desde el disco ([límites](core/sotfs/README.md)). **Deception**: tablas de señuelos sin estado entre pedidos ([qué contesta y qué no](mercury/gate/decoy.h)); la huella de red de un slot señuelo imita lo básico y no resiste una batería completa de sondas ([qué cubre y qué no](docs/ARCHITECTURE.md), secciones 3.16 y 6). Las ventanas de la nanoVM: un cliente Wayland de socket, no GTK ni SDL, y los píxeles cruzan una consola virtio ([límites](userland/wayland_bridge/README.md)). El VMM de sotHyper se asume comprometible por su invitado y queda fuera del TCB; reiniciar la nanoVM con conexiones entrando no es confiable ([detalle](execution/sothyper/README.md)) |
 | En RISC-V (`make ARCH=riscv64`) | lo de la primera fila **menos el slot 1 y todo lo que depende de él** (la nanoVM, su cliente Wayland, arrastre y apilado de sus ventanas): arranque, escritorio con teclado y puntero, red, los tres slots LucAs con Modbus/TCP, DNP3 y RESP y sus invitados `riscv64` en las mismas 17 llamadas, Shadow Twin con sus tres gemelos y su watchdog, cupos, y la persistencia entre arranques. Se prueba con la misma batería; lo que falta sale informado como omitido. Solo en QEMU: ningún hardware |
 | No migrado | el daVE del sotOs anterior (dAVE, el de v0.9, se escribió de nuevo y es mucho más chico), el grafo de sotFS del sotOs anterior, deception con personas y red sintética, gestión de flotas |
@@ -79,8 +81,10 @@ python3 tests/dnp3_test_frames.py     # las tramas DNP3 de las pruebas, en hexad
 
 `make run` publica el puerto del slot 0 (`:502`) en `127.0.0.1:15020`, el del
 slot 1 (`:5020`) en `127.0.0.1:25020` y el del slot 2 (`:20000`, DNP3) en
-`127.0.0.1:35020`, el del slot 3 (`:6379`, RESP) en `127.0.0.1:45020` y el del
-slot 4 (`:5030`, el programa de Windows) en `127.0.0.1:55020`. La nanoVM tarda
+`127.0.0.1:35020`, el del slot 3 (`:6379`, RESP) en `127.0.0.1:45020`, el del
+slot 4 (`:5030`, el programa de Windows) en `127.0.0.1:55020` y el del slot 5
+(`:8080`, HTTP) en `127.0.0.1:58080`: `curl http://127.0.0.1:58080/` le habla al
+servidor de notas a través de la frontera. La nanoVM tarda
 unos diez segundos en arrancar su Linux; hasta entonces el slot 1 corta las conexiones. El disco de
 sotFS es `build/sotfs.img` (16 MiB, se crea en blanco la primera vez y se
 conserva entre corridas; `make clean` lo borra). Un disco escrito por v0.5 o
@@ -149,11 +153,14 @@ third_party/fetch_verify.sh && make verify    # verificación acotada con CBMC y
                                               ├─ :5020 ─► sothyper_vmm_0 ── sotbox_nanovm_0    slot 1  Modbus/TCP  producción
  red ── drivers sDDF ── net_stack ──► mercury_gate ─┼─ :20000 ► lucas_slot_2 ──── sotbox_2           slot 2  DNP3        producción
         (no confiables) (lwIP)        │   │   ▲     ├─ :6379 ─► lucas_slot_3 ──── sotbox_3           slot 3  RESP        señuelo: linux
-                                      │   │   │     └─ :5030 ─► dave_slot_4 ───── sotbox_4           slot 4  Windows     señuelo: plc
+                                      │   │   │     ├─ :5030 ─► dave_slot_4 ───── sotbox_4           slot 4  Windows     señuelo: plc
+                                      │   │   │     └─ :8080 ─► lucas_slot_5 ──── sotbox_5           slot 5  HTTP/1.1    producción
                             evidencia │   │   │ veredictos
                                       ▼   ▼ tap
  disco ── virtio_blk_drv ── sotfs (sotDB)  mercury_shadow ◄─ shadow_tick (tick del watchdog)
-                                             └─ un gemelo por slot auditado: 0, 2 y 3 (twin_slot_N ── twinbox_N)
+                              ▲              └─ un gemelo por slot auditado: 0, 2 y 3 (twin_slot_N ── twinbox_N)
+                              │ registros
+                          sot_trace ◄─ lee, en solo lectura, los eventos de mercury_gate, mercury_shadow, z_core y sotsh_orch
 
  teclado, puntero ─► z_core ◄─ ventanas ── sotos_term ◄─► sotsh_orch ◄─ sot_launcher     mercury_ui (solo lectura)
  pantalla ◄────────── │  ▲               ── los slots 0 y 2 (sus terminales) y el VMM del slot 1 (las de su invitado)
@@ -161,27 +168,31 @@ third_party/fetch_verify.sh && make verify    # verificación acotada con CBMC y
                      z_wm (decide dónde va cada ventana; no ve un píxel ni una tecla)     z_tick (tic de su watchdog)
 ```
 
-35 *protection domains* y una máquina virtual. Ni un sotBox ni la VM tienen
+39 *protection domains* y una máquina virtual. Ni un sotBox ni la VM tienen
 canales: uno solo puede hacer llamadas al sistema, que atiende su servidor de
 ABI; la otra solo puede salir a su VMM. Y ni ese servidor ni ese VMM hablan con
 la red si no es a través de `mercury_gate`, que tiene para cada slot un par de
 anillos, una clave de firma, una atenuación y un protocolo propios. Ningún par
 de slots comparte nada, y un gemelo de Shadow Twin solo habla con
 `mercury_shadow`. El disco es de `sotfs` y de nadie más: lo único que llega a
-él es lo que `mercury_gate` le manda por un anillo, y `sotsh` es quien lo lee.
+él es lo que `mercury_gate` y `sot_trace` le mandan, cada uno por su anillo, y
+`sotsh` es quien lo lee. `sot_trace` junta lo que pasó sin que nadie se entere:
+lee las páginas de eventos de los demás y no tiene canal hacia ninguno
+([ARCHITECTURE.md](docs/ARCHITECTURE.md), sección 3.17).
 La pantalla, el teclado y el puntero son de `z_core`; `z_wm`, que decide dónde
 va cada ventana, es su hijo y se puede reiniciar con el escritorio en uso
 ([Z Server](userland/zserver/README.md)).
 [tests/check_sdf.py](tests/check_sdf.py) comprueba esas propiedades sobre el
-mismo archivo que Microkit usa para armar el sistema (22 invariantes), con 96
-defectos plantados que tiene que detectar (74 en RISC-V). Desde v0.5 compara
+mismo archivo que Microkit usa para armar el sistema (23 invariantes), con 112
+defectos plantados que tiene que detectar (90 en RISC-V). Desde v0.5 compara
 además cada descripción con el device tree de su máquina (ocho de esos
 defectos) y la de RISC-V con la de referencia, PD por PD.
 
 Un slot de producción no hace nada para no ser reconocido; los dos marcados
-como señuelo se muestran por la red como otro equipo
-([ARCHITECTURE.md](docs/ARCHITECTURE.md), sección 3.16). En RISC-V es el mismo
-sistema sin los slots 1 y 4: 32 *protection domains* y ninguna máquina virtual.
+como señuelo se muestran por la red como otro equipo, cada uno con su dirección
+IP desde v1.3 ([ARCHITECTURE.md](docs/ARCHITECTURE.md), sección 3.16). En RISC-V
+es el mismo sistema sin los slots 1 y 4: 36 *protection domains* y ninguna
+máquina virtual.
 
 ## Por dónde entrar
 

@@ -34,7 +34,7 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
-from qemu_harness import free_port
+from qemu_harness import SLOW, free_port, split_pattern
 
 ROOT = board.ROOT
 
@@ -100,15 +100,19 @@ class NanoQemu:
         except FileNotFoundError:
             return ''
 
-    def wait_serial(self, text, timeout=30):
-        deadline = time.time() + timeout
+    def wait_serial(self, text, timeout=30, split_ok=False):
+        """Espera `text` en el serie. Con `split_ok` lo acepta partido por el renglón de otro proceso
+        (qemu_harness.split_pattern): es para saber que alguien arrancó, no para afirmar qué dijo."""
+        pattern = split_pattern(text) if split_ok else None
+        deadline = time.time() + timeout * SLOW
         while time.time() < deadline:
-            if text in self.serial():
+            s = self.serial()
+            if text in s or (pattern and pattern.search(s)):
                 return
             if self.proc.poll() is not None:
                 break
             time.sleep(0.1)
-        raise TimeoutError('no apareció %r en el serie' % text)
+        raise TimeoutError('no apareció %r en el serie; cola:\n%s' % (text, self.serial()[-1200:]))
 
     def sotsh(self, line, timeout=15):
         """Escribe una línea en sotsh y devuelve lo que contestó, sin colores, hasta el próximo prompt."""
@@ -185,9 +189,9 @@ def wait_guest_ready(q, logins_before, timeout=180):
 
 def test_boot(q):
     print('arranque')
-    q.wait_serial('mercury_gate: listo', 60)
-    q.wait_serial('sotHyper: arrancando la nanoVM', 60)
-    q.wait_serial('Consola de operador', 60)
+    q.wait_serial('mercury_gate: listo', 60, split_ok=True)
+    q.wait_serial('sotHyper: arrancando la nanoVM', 60, split_ok=True)
+    q.wait_serial('Consola de operador', 60, split_ok=True)
     check('seL4 + Microkit arrancan hasta sotsh por el puerto serie', True)
     caps = q.sotsh('caps')
     check('sotsh tiene canal de control hacia el slot sotHyper', 'sothyper_vmm_0' in caps and 'status start stop' in caps, caps)

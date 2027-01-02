@@ -1,0 +1,27 @@
+// Respuesta HTTP/1.1 a un pedido de http_request.comic.
+// NUEVO en Clementina v1.3. Lo usa mercury_gate en la direccion de salida del slot y para validar
+// sus propios senuelos antes de mandarlos.
+//
+// Igual que http_request.comic, la entrada es el REGISTRO que arma mercury/http/http_wire.c:
+//     codigo (2 bytes) | cabeceras | trae largo | largo, cuerpo
+// `trae largo` dice si la respuesta tenia Content-Length. La etapa ya comprobo que, si lo tenia,
+// el cuerpo mide eso, y que si no lo tenia no hay cuerpo.
+//
+// Decisiones:
+//   - codigos de 200 a 599. Las respuestas informativas (1xx) no pertenecen: serian dos respuestas
+//     a un pedido. Tampoco 204 ni 304, que por norma no llevan Content-Length;
+//   - hasta 8 cabeceras;
+//   - un cuerpo de hasta 240 bytes.
+// Que una respuesta SIN Content-Length sea la de un HEAD, y que toda otra lo traiga, no lo dice
+// este contrato, que mira un mensaje solo: lo dice la maquina de sesion de la conexion
+// (mercury/gate/proto_http.c).
+module http.response v1;
+
+entrypoint HttpResponse {
+    field code     : u16_be where code in 200..=599 && code != 204 && code != 304;
+    field headers  : u8 where headers <= 8;
+    field sized    : bool_u8;
+    field body_len : u8 where body_len <= 240;
+    field body     : u8[body_len; max = 240];
+    eof;
+}

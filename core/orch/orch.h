@@ -9,6 +9,7 @@
  */
 #pragma once
 #include <stdint.h>
+#include <sot/trace.h>
 #include <stdbool.h>
 #include <sot/ring.h>
 #include <sot/ctl.h>
@@ -36,3 +37,7 @@ bool orch_request(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1);
 bool orch_request_data(orch_peer_t *p, uint16_t op, uint32_t a0, uint32_t a1, const void *data, uint32_t len);
 /* 1 si copió una respuesta a *r, 0 si no hay. */
 int orch_poll(orch_peer_t *p, sot_ctl_resp_t *r);
+
+/* Deja anotado para sotTrace (sot/trace.h) algo que este PD hizo o supo de un slot:
+ * SOT_MEV_SLOT_START, _STOP o _STATE. No hace nada si el SDF no tiene ese registro. */
+void orch_trace(uint8_t kind, uint8_t slot, uint16_t status);

@@ -11,7 +11,7 @@
  * Desde v0.6 los `.mrepro` y los blobs viven en sotDB, dentro de sotfs: las
  * operaciones 32 a 35 no cambiaron de número, de argumentos ni de forma de
  * respuesta. Las dos de abajo (36 y 37) son nuevas y se agregaron al final.
- * v0.9 agregó, también al final, la 38 y la 39.
+ * v0.9 agregó, también al final, la 38 y la 39; v1.3, la 40.
  */
 #pragma once
 #include <stdint.h>
@@ -25,7 +25,17 @@ enum {
     SOT_CTL_FS_VERIFY = 37,   /* recorre y verifica el árbol entero de sotDB: la generación confirmada y las fijadas */
     SOT_CTL_FS_CHUNK = 38,    /* arg[0] = índice. Sigue: nombre. Contesta el largo del blob (u32 LE) y ese trozo, en crudo */
     SOT_CTL_FS_EXPORT = 39,   /* arg[0] = n: el n-ésimo `.mrepro` más nuevo como paquete firmado (sot/export.h), en base64 */
+    SOT_CTL_FS_TRACE = 40,    /* arg[0] = n: los últimos n registros de sotTrace (0: todos) como JSONL firmado, por el
+                               * serie de depuración. El formato está en tools/verify_forensic_bundle.py */
 };
+
+/* Lo que firma sotfs en un paquete de sotTrace, en este orden: este texto (con su 0 final), la
+ * cantidad de registros, la posición del primero y la generación de sotDB (u64 LE cada uno), la
+ * raíz Merkle de esa generación (32 bytes), el SHA-256 de los registros (cada uno como su posición,
+ * u64 LE, seguida de sus 112 bytes tal como están guardados), la cantidad de cargas de señuelos
+ * (u64 LE) y el SHA-256 de las cargas (cada una como su posición, u64 LE, seguida de su encabezado
+ * sot_payload_t y de sus bytes, tal como están guardados; sot/evidence.h). */
+#define SOT_TRACE_EXPORT_DOMAIN "sotOs Clementina: paquete forense de sotTrace v1"
 
 /* arg[0] de SOT_CTL_FS_SNAPSHOT. */
 enum {

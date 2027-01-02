@@ -181,9 +181,20 @@ def code_tex(lines, name, caption):
                       r'\resizebox{\linewidth}{!}{\BUseVerbatim{%s}}' % name, r'\caption{%s}' % caption, r'\end{figure}'])
 
 
+def listing_tex(lines):
+    """Un bloque de código que no es un dibujo (una sesión de sotsh, un comando): tal cual, en letra chica."""
+    body = '\n'.join(''.join(ASCII_ART.get(ch, ch) for ch in l.rstrip()) for l in lines)
+    return '\n'.join([r'\begin{Verbatim}[fontsize=\footnotesize,frame=leftline,framesep=3mm,rulecolor=\color{gris}]', body, r'\end{Verbatim}'])
+
+
+def is_drawing(lines):
+    """Un dibujo de texto tiene líneas de caja o flechas; lo demás es un listado."""
+    return any(ch in '─│┌┐└┘├┤┬┴┼►▼▲◄' for l in lines for ch in l)
+
+
 # ------------------------------------------------------------------ lo que agrega el PDF ----
 
-PREAMBLE = r'''% sotOs 1.2 "Clementina" · arquitectura del sistema, con diagramas.
+PREAMBLE = r'''% sotOs 1.3 "Clementina" · arquitectura del sistema, con diagramas.
 % GENERADO por tools/arch2tex.py desde docs/ARCHITECTURE.md: no se edita a mano. Para cambiar el texto se
 % cambia el Markdown y se vuelve a generar; los tres diagramas y la portada están en el generador.
 % Compilar:  cd docs/architecture && latexmk -pdf sotos-arquitectura.tex   (o dos pasadas de pdflatex)
@@ -229,7 +240,7 @@ PREAMBLE = r'''% sotOs 1.2 "Clementina" · arquitectura del sistema, con diagram
 \titleformat{\section}{\Large\bfseries\color{acento}}{\thesection}{0.7em}{}
 \titleformat{\subsection}{\large\bfseries\color{tinta}}{\thesubsection}{0.6em}{}
 \pagestyle{fancy}\fancyhf{}
-\fancyhead[L]{\small\color{gris}sotOs 1.2 · arquitectura}
+\fancyhead[L]{\small\color{gris}sotOs 1.3 · arquitectura}
 \fancyhead[R]{\small\color{gris}\nouppercase{\leftmark}}
 \fancyfoot[C]{\small\color{gris}\thepage}
 \renewcommand{\headrulewidth}{0.3pt}
@@ -259,7 +270,7 @@ PREAMBLE = r'''% sotOs 1.2 "Clementina" · arquitectura del sistema, con diagram
 TITLE = r'''\begin{titlepage}
 \vspace*{3cm}
 {\color{acento}\rule{\linewidth}{1.2pt}}\\[0.6cm]
-{\Huge\bfseries sotOs 1.2 «Clementina»}\\[0.25cm]
+{\Huge\bfseries sotOs 1.3 «Clementina»}\\[0.25cm]
 {\LARGE Arquitectura del sistema}\\[0.5cm]
 {\large\color{gris}seL4 sin modificar · Microkit · una frontera que entiende el protocolo de lo que confina}\\[0.6cm]
 {\color{acento}\rule{\linewidth}{1.2pt}}
@@ -299,10 +310,12 @@ FIG_SYSTEM = r'''\begin{figure}[H]\centering
   \node[caja,below=2mm of s1,minimum width=52mm] (s2) {slot 2 · \cod{lucas\_slot\_2} $\supset$ \cod{sotbox\_2}\\DNP3 \cod{:20000}};
   \node[caja,below=2mm of s2,minimum width=52mm] (s3) {slot 3 · \cod{lucas\_slot\_3} $\supset$ \cod{sotbox\_3}\\RESP \cod{:6379}};
   \node[caja,below=2mm of s3,minimum width=52mm] (s4) {slot 4 · \cod{dave\_slot\_4} $\supset$ \cod{sotbox\_4}\\un \cod{.exe} de Windows \cod{:5030}};
-  \begin{scope}[on background layer]\node[grupo,fit=(s0)(s4),label={[rot]above:slots: ninguno ve a otro}] (slots) {};\end{scope}
+  \node[caja,below=2mm of s4,minimum width=52mm] (s5) {slot 5 · \cod{lucas\_slot\_5} $\supset$ \cod{sotbox\_5}\\HTTP/1.1 \cod{:8080}};
+  \begin{scope}[on background layer]\node[grupo,fit=(s0)(s5),label={[rot]above:slots: ninguno ve a otro}] (slots) {};\end{scope}
   % auditoría y evidencia
   \node[caja,left=14mm of gate,yshift=6mm,minimum width=40mm] (shadow) {\cod{mercury\_shadow}\\gemelos de los slots 0, 2 y 3};
   \node[caja,below=4mm of shadow,minimum width=40mm] (fs) {\cod{sotfs} · sotDB\\$\rightarrow$ \cod{virtio\_blk\_drv}};
+  \node[caja,left=9mm of fs,minimum width=34mm] (trace) {\cod{sot\_trace}\\solo lee eventos};
   % el operador
   \node[op,below=16mm of gate,minimum width=30mm] (orch) {\cod{sotsh\_orch}\\consola de control};
   \node[op,left=of orch] (term) {\cod{sotos\_term}};
@@ -316,6 +329,7 @@ FIG_SYSTEM = r'''\begin{figure}[H]\centering
   \draw[fl,<->] (gate.east) -- node[et,above]{cápsulas} (slots.west);
   \draw[fl] (gate.west|-shadow) -- node[et,above]{tap} (shadow.east);
   \draw[fl] (gate.west|-fs) -- node[et,below]{evidencia} (fs.east);
+  \draw[fl] (trace) -- node[et,below]{registros} (fs);
   \draw[fl] (orch) -- node[et,right]{control} (gate);
   \draw[fl,<->] (term) -- (orch);
   \draw[fl] (term) -- node[et,right]{ventanas} (zc);
@@ -323,9 +337,10 @@ FIG_SYSTEM = r'''\begin{figure}[H]\centering
   \draw[fl,<->] (zc) -- (hw);
   \draw[fld] (slots.south) |- node[et,pos=0.75,above]{ventanas de los slots 0, 1 y 2} (zc.east);
 \end{tikzpicture}}
-\caption{El sistema en v1.2 (AArch64). Cada caja es un \emph{protection domain} de Microkit, o un grupo de ellos; $\supset$ señala
+\caption{El sistema en v1.3 (AArch64). Cada caja es un \emph{protection domain} de Microkit, o un grupo de ellos; $\supset$ señala
 a un hijo que solo conoce a su padre. Las flechas son canales y memoria compartida del plano del sistema: no hay otros caminos.
-En RISC-V faltan los slots 1 y 4.}
+\cod{sot\_trace} lee, en solo lectura, las páginas de eventos de \cod{mercury\_gate}, \cod{mercury\_shadow}, \cod{z\_core} y
+\cod{sotsh\_orch} (no se dibujan: no son canales), y no tiene canal hacia ninguno. En RISC-V faltan los slots 1 y 4.}
 \end{figure}
 '''
 
@@ -381,6 +396,10 @@ El dominio de confianza de una ventana sale del canal por el que entró su clien
 CAPTION_GRAPH = ('El dibujo de texto del original: el sistema como era en v0.4, que es el que comentan los párrafos que siguen. '
                  'La figura anterior muestra lo que se agregó después.')
 CAPTION_DISK = 'Las dos zonas del disco, y quién escribe cada una.'
+CAPTION_TRACE = 'sotTrace: cada fuente escribe su página; \\cod{sot\\_trace} las lee y arma un registro solo, que guarda \\cod{sotfs}.'
+CAPTION_HTTP = 'Las dos etapas del veredicto de HTTP: la escrita a mano arma un registro, y el contrato generado decide sobre él.'
+# Los dibujos de texto del Markdown, en el orden en que aparecen.
+DRAWINGS = (CAPTION_GRAPH, CAPTION_DISK, CAPTION_TRACE, CAPTION_HTTP)
 
 
 def git(*args):
@@ -434,11 +453,15 @@ def generate():
             out.append(list_tex(data) + '\n')
         elif kind == 'table':
             out.append(table_tex(data) + '\n')
-        elif kind == 'code':
+        elif kind == 'code' and is_drawing(data):
             codes += 1
-            out.append(code_tex(data, 'dibujo%s' % 'ab'[codes - 1], (CAPTION_GRAPH, CAPTION_DISK)[codes - 1]) + '\n')
-    if codes != 2:
-        raise SystemExit('arch2tex: se esperaban los dos dibujos de texto del original y hay %d' % codes)
+            if codes > len(DRAWINGS):
+                raise SystemExit('arch2tex: hay un dibujo de texto nuevo en el Markdown y no tiene pie: agregarlo a DRAWINGS')
+            out.append(code_tex(data, 'dibujo%s' % 'abcdefgh'[codes - 1], DRAWINGS[codes - 1]) + '\n')
+        elif kind == 'code':
+            out.append(listing_tex(data) + '\n')
+    if codes != len(DRAWINGS):
+        raise SystemExit('arch2tex: se esperaban %d dibujos de texto y hay %d' % (len(DRAWINGS), codes))
     out.append('\\end{document}\n')
     return '\n'.join(out)
 

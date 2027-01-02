@@ -103,7 +103,7 @@ def first_boot():
               and opened['root'] == '0' * 64, opened)
         check('control: un pedido valido pasa', exchange(q, READ_0_2) == READ_OK)
         check('un pedido fuera de contrato se corta (hardening)', exchange(q, BAD_FIRST) == '')
-        q.wait_serial('alerta TIPO-I', 20)
+        q.wait_serial('alerta TIPO-I', 20, split_ok=True)
         check('Shadow Twin lo marca Tipo I: el contrato rechaza, el legado lo habria aceptado', True)
 
         print('  el gemelo se cuelga con una muestra en curso')
@@ -116,7 +116,7 @@ def first_boot():
         check('y todavia no vencio: el plazo es tiempo que pasa, no un contador que se fuerza',
               'alerta TIMEOUT' not in serial or time.time() - started > WATCHDOG_SECONDS, time.time() - started)
         try:
-            q.wait_serial('alerta TIMEOUT', 40)
+            q.wait_serial('alerta TIMEOUT', 40, split_ok=True)
         except TimeoutError:
             pass
         elapsed = time.time() - started
@@ -145,14 +145,15 @@ def first_boot():
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
         check('sotsh lee de sotDB tres .mrepro: los dos Tipo I de Modbus y el de DNP3, y ninguno por el cuelgue provocado',
               [m['input'] for m in shown] == [BAD_FIRST, BAD_AFTER, DNP3_BAD] and [m['seq'] for m in shown] == [1, 2, 3], shown)
+        time.sleep(2.5)                     # que sotTrace termine de guardar lo suyo: desde v1.3 sotDB tiene otro escritor
         start = len(q.serial())
         sotsh(q, 'fs snapshot', 'sotfs: snapshot')
         pinned = said(q, SNAPSHOT_LINE, 5, start)
         verified = verify(q)
-        check('`fs snapshot` fija la generacion confirmada y la informa: cuatro transacciones (tres .mrepro y el blob), seis claves',
-              pinned and (int(pinned.group(2)), int(pinned.group(3))) == (4, 6), pinned and pinned.groups())
-        check('`fs verify` recorre el arbol entero: la confirmada y la fijada verifican, con la misma raiz Merkle',
-              len(verified) == 2 and all(v['ok'] and v['gen'] == 4 and v['root'] == pinned.group(4) for v in verified)
+        check('`fs snapshot` fija la generacion confirmada y la informa: por lo menos cuatro transacciones (tres .mrepro y el blob) y seis claves',
+              pinned and int(pinned.group(2)) >= 4 and int(pinned.group(3)) >= 6, pinned and pinned.groups())
+        check('`fs verify` recorre el arbol entero: la confirmada y la fijada verifican, con la misma generacion y la misma raiz Merkle',
+              len(verified) == 2 and all(v['ok'] and v['gen'] == int(pinned.group(2)) and v['root'] == pinned.group(4) for v in verified)
               and [v['which'] for v in verified] == ['confirmada', 'fijada'], verified)
         check('ningun PD falto en el arranque 1', no_pd_faulted(q))
     finally:
@@ -167,8 +168,13 @@ def between_boots(shown, verified):
     check('la imagen tiene un superbloque valido, con el disco repartido en dos zonas, y su bitacora encadena con CRC64, sin restos',
           len(records) > 10 and not leftover and (sb['log_blocks'], sb['db_first'], sb['db_blocks']) == (2047, 2048, 2048),
           (len(records), leftover, sb))
+    evidence = sorted(k for k in db.items if not k.startswith((b'trace/', b'payload/')) and k not in (b'meta/trace-next', b'meta/payload-next'))
     check('la zona de sotDB verifica entera: cada pagina con el SHA-256 que guarda quien la apunta, desde la raiz',
-          db.tree_pages and len(db.items) == 6, (len(db.tree_pages), sorted(db.items)))
+          db.tree_pages and len(evidence) == 6, (len(db.tree_pages), evidence))
+    traced = [k for k in db.items if k.startswith(b'trace/')]
+    check('y ademas de esas seis claves de evidencia estan los registros de sotTrace de ese arranque, con su contador',
+          len(traced) >= 6 and int.from_bytes(db.items.get(b'meta/trace-next', b''), 'little') == len(traced) + 1
+          and all(len(db.items[k]) == 112 for k in traced), len(traced))
     check('y es la generacion y la raiz que `fs verify` mostro en el arranque 1',
           verified and (db.gen, db.root.hex()) == (verified[0]['gen'], verified[0]['root']), (db.gen, db.root.hex()))
     found = db.mrepros()
@@ -238,7 +244,10 @@ def second_boot(records, db, shown_before):
         check('y la frontera funciona con el disco ya escrito', exchange(q, READ_0_2) == READ_OK)
 
         print('  una generacion fijada sigue entera despues de escribir')
+        time.sleep(2.5)                     # sin escrituras de sotTrace en camino
+        start = len(q.serial())
         sotsh(q, 'fs snapshot', 'sotfs: snapshot')
+        pinned = said(q, SNAPSHOT_LINE, 5, start)
         type_one = q.serial().count('alerta TIPO-I')
         check('otro pedido fuera de contrato se corta', exchange(q, BAD_SECOND_BOOT) == '')
         wait_type_one(q, type_one + 1)
@@ -247,18 +256,20 @@ def second_boot(records, db, shown_before):
         check('su .mrepro es el cuarto: la secuencia siguio donde habia quedado antes del reinicio',
               [m['seq'] for m in shown] == [1, 2, 3, 4] and shown[-1]['input'] == BAD_SECOND_BOOT, shown)
         verified = verify(q)
-        check('`fs verify`: la confirmada avanzo una generacion y tiene otra raiz',
-              len(verified) == 2 and verified[0]['ok'] and verified[0]['gen'] == db.gen + 1 and verified[0]['root'] != db.root.hex(), verified)
-        check('y la fijada antes de escribir sigue entera, con la generacion y la raiz del arranque 1 (copy-on-write)',
-              len(verified) == 2 and verified[1]['ok'] and (verified[1]['gen'], verified[1]['root']) == (db.gen, db.root.hex()), verified)
+        fixed = (int(pinned.group(2)), pinned.group(4)) if pinned else (None, None)
+        check('`fs verify`: la confirmada avanzo y tiene otra raiz',
+              len(verified) == 2 and verified[0]['ok'] and fixed[0] is not None and verified[0]['gen'] > fixed[0] and verified[0]['root'] != fixed[1],
+              verified)
+        check('y la fijada antes de escribir sigue entera, con la generacion y la raiz que tenia al fijarla (copy-on-write)',
+              len(verified) == 2 and verified[1]['ok'] and (verified[1]['gen'], verified[1]['root']) == fixed and fixed[0] >= db.gen, verified)
         check('ningun PD falto en el arranque 2', no_pd_faulted(q))
     finally:
         q.close()
     check('el arranque 2 escribio en ese mismo archivo: no era una copia',
           hashlib.sha256(open(DISK, 'rb').read()).hexdigest() != digest)
     after = sotfs_image.read_db(DISK)
-    check('y el lector independiente encuentra ahi los cuatro .mrepro, en la generacion que el sistema dijo',
-          len(after.mrepros()) == 4 and after.gen == db.gen + 1, (len(after.mrepros()), after.gen))
+    check('y el lector independiente encuentra ahi los cuatro .mrepro, en una generacion posterior a la del arranque 1',
+          len(after.mrepros()) == 4 and after.gen > db.gen, (len(after.mrepros()), after.gen))
 
 
 def corrupted_boot(records):

@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import smoke_qemu as smoke
 from qemu_harness import Qemu
-from smoke_qemu import AMBER, READ_0_2, TEAL, bright, check, dimmed, exchange, results, wait_slot1
+from smoke_qemu import AMBER, FLOAT_BORDER, READ_0_2, TEAL, bright, check, dimmed, exchange, near, results, wait_slot1
 
 # Dónde aparecen: los pone el compositor (scene_show_floating), siempre igual. Con marco de 4 y
 # título de 20 píxeles.
@@ -244,6 +244,12 @@ def main():
         q.wait_serial('mercury_gate: listo', 60, split_ok=True)
         check('la nanoVM arranca y su servidor contesta', wait_slot1(q))
         shot = lambda: Shot(q, tmp)
+        # El servidor del invitado contesta antes de que su cliente Wayland de demostración abra sus dos
+        # ventanas. Las flotantes se ubican en cascada, por orden de llegada: si la terminal se abre
+        # antes que la segunda ventana de la demostración, queda en otro lugar y todo lo que sigue mira
+        # píxeles equivocados. Con la máquina cargada pasaba. Se espera a que esa ventana esté.
+        check('y las dos ventanas de su cliente de demostracion ya estan en pantalla',
+              until(lambda: near(shot().at(*FLOAT_BORDER), AMBER), 90), shot().at(*FLOAT_BORDER))
         for step in (open_both, viewer_keys, terminal_focus, honest_frame, back_to_operator):
             step(q, shot)
     except Exception as e:

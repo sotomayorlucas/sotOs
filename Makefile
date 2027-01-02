@@ -69,9 +69,9 @@ LIBS    := --start-group -lmicrokit -Tmicrokit.ld $(B)/libsddf_util_debug.a --en
 IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf z_core.elf z_wm.elf sotos_term.elf sotsh_orch.elf \
           timer_driver.elf virtio_net_drv.elf net_virt_rx.elf net_virt_tx.elf net_copy.elf net_stack.elf mercury_gate.elf \
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
-          lucas_slot3.elf twin_slot3.elf \
+          lucas_slot3.elf twin_slot3.elf lucas_slot5.elf \
           sot_launcher.elf mercury_ui.elf \
-          virtio_blk_drv.elf sotfs.elf shadow_tick.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
+          virtio_blk_drv.elf sotfs.elf shadow_tick.elf sot_trace.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -209,6 +209,10 @@ SOTFS_OBJ := $(patsubst %,$(O)/core/sotfs/%.o,sotfs_pd sotfs store crc64) $(O)/m
 $(O)/core/sotfs/%.o: CFLAGS += $(SOTFS_CFLAGS)
 $(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/sotdb_ffi/libsotdb_ffi.a $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(B)/sotdb_ffi/libsotdb_ffi.a $(LIBS) -o $@
+# sotTrace (v1.3): el PD que junta los registros de eventos en uno solo, numerado y encadenado con SHA-256.
+$(O)/core/sottrace/%.o: CFLAGS += -Imercury/capsules
+$(B)/sot_trace.elf: $(O)/core/sottrace/trace_pd.o $(O)/core/sottrace/trace.o $(O)/mercury/capsules/sha256.o $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(LIBS) -o $@
 # La imagen de prueba del pánico: el mismo sistema, con un sotfs que al recibir `fs verify`
 # provoca un pánico del motor de sotDB. No es la imagen que se usa ni la que se distribuye.
 $(O)/core/sotfs/sotfs_pd_probe.o: core/sotfs/sotfs_pd.c
@@ -242,7 +246,8 @@ $(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(O)/drivers/net_stack/pe
 $(B)/comic-rs: $(wildcard mercury/langsec/comic-rs/src/*)
 	@mkdir -p $(B)
 	$(Q)$(RUSTC) -O --edition 2021 -D warnings mercury/langsec/comic-rs/src/main.rs -o $@
-CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope dnp3_request dnp3_response resp_request resp_reply
+CONTRACTS := modbus_tcp_request modbus_tcp_response mcp1_envelope dnp3_request dnp3_response resp_request resp_reply \
+             http_request http_response
 CONTRACT_H := $(patsubst %,$(B)/gen/%.h,$(CONTRACTS))
 $(B)/gen/%.h: mercury/langsec/grammars/%.comic $(B)/comic-rs
 	@mkdir -p $(dir $@)
@@ -254,7 +259,7 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 shadow_twin0 shadow_twin2 shadow_twin3 \
+LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 gate_slot5 shadow_twin0 shadow_twin2 shadow_twin3 \
             images sotfs
 KEYS_DIR ?= keys
 # El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
@@ -278,6 +283,11 @@ DNP3_OBJ := $(patsubst %,$(O)/mercury/dnp3/%.o,dnp3_link dnp3_app)
 RESP_OBJ := $(O)/mercury/resp/resp_wire.o
 GATE_OBJ := $(patsubst %,$(O)/mercury/gate/%.o,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables) \
             $(DNP3_OBJ) $(RESP_OBJ)
+# HTTP/1.1 estricto (v1.3): la etapa de las líneas y las cabeceras, escrita a mano, sus señuelos y su
+# descriptor. Los usa la fila del slot 5 en la tabla de gate.c.
+HTTP_OBJ := $(O)/mercury/http/http_wire.o
+GATE_OBJ += $(patsubst %,$(O)/mercury/gate/%.o,proto_http http_decoy http_decoy_tables) $(HTTP_OBJ)
+$(O)/mercury/%.o: CFLAGS += -Imercury/http
 $(GATE_OBJ): $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_gate.elf: $(GATE_OBJ) $(CAPS_SEAL_OBJ) $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
@@ -398,6 +408,15 @@ KV_OBJ := $(patsubst %,$(B)/guest/%.o,hiredis/read hiredis/sds resp/kv_server re
 $(B)/guest/kv_server.elf: $(KV_OBJ) $(GUEST)/link.ld
 	$(Q)$(LD) -static --gc-sections -T $(GUEST)/link.ld $(KV_OBJ) -o $@
 
+# Sexto programa Linux (v1.3): un servidor HTTP/1.1 mínimo, nuestro, para el slot que hable HTTP.
+# Sin bibliotecas de terceros: la libc mínima y nada más.
+$(B)/guest/http/%.o: $(GUEST)/http/%.c $(B)/guest/.libmodbus-ok
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(GCFLAGS) -Wall -Wextra -I$(GUEST) -c -o $@ $<
+HTTP_GUEST_OBJ := $(patsubst %,$(B)/guest/%.o,http/http_server linux_libc crt0)
+$(B)/guest/http_server.elf: $(HTTP_GUEST_OBJ) $(GUEST)/link.ld
+	$(Q)$(LD) -static -T $(GUEST)/link.ld $(HTTP_GUEST_OBJ) -o $@
+
 $(O)/execution/lucas/guest_image.o: execution/lucas/guest_image.S $(B)/guest/modbus_server.elf
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/modbus_server.elf"' -c -o $@ $<
@@ -469,6 +488,19 @@ IMAGE_OBJ := $(O)/core/image/image_intake.o
 $(IMAGE_OBJ): CFLAGS += -Imercury/capsules
 $(B)/lucas_slot3.elf: $(O)/execution/lucas/lucas_slot3.o $(IMAGE_OBJ)
 $(B)/twin_slot3.elf: $(O)/execution/lucas/lucas_twin3.o
+# El slot 5 (v1.3): lo mismo con el servidor HTTP de notas y el contrato HTTP. Sin ventana y sin gemelo.
+LUCAS_HTTP := -DSLOT_CONTRACT_HEADER='"http_request.h"' -DSLOT_CONTRACT_HASH=HTTP_REQUEST_V1_GRAMMAR_HASH \
+              -DSLOT_LABEL='"slot5"' -DSLOT_GUEST_NAME='"http_server"' -DSLOT_GUEST_SIZE=L_SLOT5_GUEST_SIZE
+$(O)/execution/lucas/guest_image_http.o: execution/lucas/guest_image.S $(B)/guest/http_server.elf
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(B)/guest/http_server.elf"' -c -o $@ $<
+$(O)/execution/lucas/lucas_slot5.o: execution/lucas/lucas.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) $(LUCAS_CFLAGS) $(LUCAS_HTTP) -DSLOT_NODE_NAME='"sotos/slot/5"' \
+	    -DSLOT_PEER_NAME='"sotos/pd/mercury_gate"' -DSLOT_LINK_PK_HEADER='"gate_slot5_pk.h"' -c -o $@ $<
+$(B)/lucas_slot5.elf: $(O)/execution/lucas/lucas_slot5.o $(O)/execution/lucas/guest_image_http.o $(LUCAS_COMMON) \
+                      $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 $(B)/sotbox_stub.elf: $(O)/execution/lucas/stub.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
@@ -649,7 +681,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-:6379,hostfwd=tcp:127.0.0.1:55020-:5030 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:58080-:8080 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
@@ -673,15 +705,16 @@ $(B)/host/capsule_intake_test: tests/host/capsule_intake_test.c execution/lucas/
 $(B)/gen/dnp3_test_frames.h: tests/dnp3_test_frames.py tests/dnp3_frames.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tests/dnp3_test_frames.py --c > $@
-GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables) \
-            mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c
-$(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h mercury/resp/*.h) \
+GATE_SRC := $(patsubst %,mercury/gate/%.c,gate mrepro session proto_modbus proto_dnp3 proto_resp decoy dnp3_decoy resp_decoy decoy_tables \
+                                            proto_http http_decoy http_decoy_tables) \
+            mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c mercury/http/http_wire.c
+$(B)/host/gate_test: tests/host/gate_test.c $(GATE_SRC) $(wildcard mercury/gate/*.h mercury/dnp3/*.h mercury/resp/*.h mercury/http/*.h) \
                      $(CAPS_SRC) $(CONTRACT_H) $(KEY_H) $(B)/gen/dnp3_test_frames.h \
                      $(wildcard tests/host/stubs/*.h tests/host/stubs/sddf/util/*.h core/ipc_contracts/include/sot/*.h) \
                      system/include/layout.h $(BOARD_SRC)/board_layout.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Itests/host/stubs -Icore/ipc_contracts/include -Isystem/include -I$(BOARD_SRC) \
-	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -Imercury/resp -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
+	    -Imercury/capsules -Imercury/gate -Imercury/dnp3 -Imercury/resp -Imercury/http -I$(B)/gen -I$(B)/gen/keys -o $@ $(filter %.c,$^)
 # El motor de las máquinas de sesión, con una de juguete.
 $(B)/host/session_test: tests/host/session_test.c mercury/gate/session.c mercury/gate/session.h
 	@mkdir -p $(dir $@)
@@ -701,6 +734,21 @@ $(B)/host/resp_vectors.txt: tests/resp_vectors.py tests/resp_frames.py
 $(B)/host/resp_wire_test: tests/host/resp_wire_test.c mercury/resp/resp_wire.c mercury/resp/resp_wire.h $(CONTRACT_H)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Imercury/resp -I$(B)/gen -o $@ $(filter %.c,$^)
+# HTTP (v1.3): su etapa a mano, sus dos contratos, sus señuelos y su descriptor, contra el corpus de un
+# modelo independiente (tests/http_model.py). Las dos variables son para tests/http_mutants.py, que arma la
+# prueba con una copia de http_wire.c con un defecto plantado.
+HTTP_WIRE_C ?= mercury/http/http_wire.c
+HTTP_TEST   ?= $(B)/host/http_wire_test
+$(B)/host/http_vectors.txt: tests/http_vectors.py tests/http_model.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tests/http_vectors.py > $@ 2>/dev/null
+$(HTTP_TEST): tests/host/http_wire_test.c $(HTTP_WIRE_C) mercury/http/http_wire.h mercury/gate/http_decoy.c \
+              mercury/gate/http_decoy_tables.c mercury/gate/proto_http.c mercury/gate/session.c \
+              $(wildcard mercury/gate/*.h) $(CONTRACT_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Imercury/http -Imercury/gate -Icore/ipc_contracts/include -I$(B)/gen \
+	    -o $@ $(filter %.c,$^)
+host-tests: $(B)/host/http_wire_test $(B)/host/http_vectors.txt $(B)/guest/http_server.elf
 # sotFS: el mismo WAL del PD contra un archivo, con cortes, bits cambiados y disco lleno.
 SOTFS_SRC := core/sotfs/sotfs.c core/sotfs/crc64.c
 $(B)/host/sotfs_test: tests/host/sotfs_test.c $(SOTFS_SRC) core/sotfs/sotfs.h core/sotfs/crc64.h
@@ -723,6 +771,14 @@ $(B)/guest/dnp3_fuzz.elf: tests/fuzz/dnp3_fuzz.c mercury/dnp3/dnp3_link.c mercur
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_fuzz.o tests/fuzz/dnp3_fuzz.c
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_link.o mercury/dnp3/dnp3_link.c
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(B)/guest/fuzz/dnp3_fuzz.o $(B)/guest/fuzz/dnp3_link.o $(B)/guest/linux_libc.o $(B)/guest/crt0.o -o $@
+# sotTrace (v1.3): juntar, numerar y encadenar. Las dos variables son para tests/trace_mutants.py.
+TRACE_C ?= core/sottrace/trace.c
+TRACE_TEST ?= $(B)/host/trace_test
+$(TRACE_TEST): tests/host/trace_test.c $(TRACE_C) core/sottrace/trace.h core/ipc_contracts/include/sot/trace.h mercury/capsules/sha256.c
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Icore/sottrace -Imercury/capsules \
+	    -o $@ tests/host/trace_test.c $(TRACE_C) mercury/capsules/sha256.c
+
 # Slots señuelo (v1.2): la huella de red y la demora (net_stack), y la fidelidad de los señuelos (gate).
 # Las tres variables son para tests/persona_mutants.py, que la arma con una copia de las fuentes con un
 # defecto plantado.
@@ -814,7 +870,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/persona_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/persona_test $(B)/host/trace_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
@@ -834,6 +890,12 @@ verify: $(CONTRACT_H)
 verify-mutants: $(CONTRACT_H)
 	SOTOS_BUILD=$(B) python3 tests/cbmc/run.py --mutants
 	$(MAKE) --no-print-directory -C core/sotdb kani-mutants
+
+# Defectos plantados que necesitan armar otra imagen (v1.3): cada uno tiene que hacer fallar a la prueba que
+# dice cubrirlo. Unos 10 minutos: un arranque de QEMU por defecto. No es parte de `make test`.
+test-mutants: all nanovm host-tests
+	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/persona_mutants.py
+	SOTOS_ARCH=$(ARCH) python3 tests/net_stack_mutants.py
 
 # Estrés (v1.0): lo mismo que ya está en `make test`, muchas más veces. Unos 8 minutos.
 stress: all nanovm host-tests

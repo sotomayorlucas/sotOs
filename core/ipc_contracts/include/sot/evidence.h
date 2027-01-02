@@ -6,10 +6,13 @@
  * seguido de `len` bytes. Si el anillo está lleno el gate descarta el registro
  * y lo cuenta: persistir nunca frena el camino de datos.
  *
- * Dos clases de evidencia:
+ * Tres clases de evidencia:
  *   SOT_EVID_EVENT    un evento de la bitácora de la frontera, tal cual (sot_mev_t)
  *   SOT_EVID_MREPRO   un artefacto `.mrepro`: un caso reproducible de diferencial
  *                     entre el contrato y el código legado
+ *   SOT_EVID_PAYLOAD  (v1.3) lo que mandó quien recibió un señuelo, entero: el evento
+ *                     lleva solo los primeros 32 bytes del mensaje, y de un atacante
+ *                     interesa todo (la contraseña que probó está en el cuerpo)
  *
  * `.mrepro` (el nombre viene de MercuriOS): lo mínimo para volver a producir el
  * hallazgo sin el sistema andando. La entrada cruda y el veredicto del contrato
@@ -24,7 +27,7 @@
 #pragma once
 #include <stdint.h>
 
-enum { SOT_EVID_EVENT = 1, SOT_EVID_MREPRO = 2 };
+enum { SOT_EVID_EVENT = 1, SOT_EVID_MREPRO = 2, SOT_EVID_PAYLOAD = 3 };
 
 typedef struct sot_evid_hdr {
     uint16_t kind;        /* SOT_EVID_* */
@@ -63,3 +66,26 @@ typedef struct sot_mrepro {
 } sot_mrepro_t;                   /* 64 bytes */
 
 #define SOT_MREPRO_MAX (sizeof(sot_mrepro_t) + SOT_MREPRO_INPUT_MAX + SOT_MREPRO_REPLY_MAX)
+
+/* La carga de un señuelo (v1.3): el mensaje al que la frontera contestó con un señuelo en vez de
+ * entregarlo. Lo arma mercury_gate de su copia privada del mensaje. `event_seq` es el número del
+ * evento SOT_MEV_DECOY* que quedó en su bitácora por ese mismo mensaje: con eso, y con el número de
+ * montaje, se encuentra su registro en sotTrace (sot/trace.h). Quien lo lee después lo trata como
+ * lo que es: bytes elegidos por un atacante. */
+#define SOT_PAYLOAD_MAGIC 0x31594150u    /* "PAY1" */
+#define SOT_PAYLOAD_MAX 292u             /* el mensaje más largo de cualquier protocolo (PROTO_MSG_MAX) */
+
+typedef struct sot_payload {
+    uint32_t magic;               /* SOT_PAYLOAD_MAGIC */
+    uint8_t slot;                 /* el slot al que iba */
+    uint8_t kind;                 /* SOT_MEV_DECOY, SOT_MEV_DECOY_READ o SOT_MEV_DECOY_WRITE */
+    uint16_t conn;
+    uint16_t status;              /* por qué no pasó: el estado del contrato, o 0 si lo frenó la atenuación */
+    uint16_t _rsvd;
+    uint32_t len;                 /* bytes del mensaje, que siguen a este encabezado */
+    uint32_t mount;               /* 0 al salir del gate; sotfs pone el número de montaje al guardarlo */
+    uint32_t _rsvd2;
+    uint64_t event_seq;           /* sot_mev_t.seq del evento que lo acompaña */
+} sot_payload_t;                  /* 32 bytes */
+
+_Static_assert(sizeof(sot_payload_t) == 32, "sot_payload_t es parte del formato guardado en sotDB");

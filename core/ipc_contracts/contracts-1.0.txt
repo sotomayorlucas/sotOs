@@ -71,8 +71,30 @@ evidence.h struct sot_mrepro_t .reply_len at 28
 evidence.h struct sot_mrepro_t .reply_len size 4
 evidence.h struct sot_mrepro_t .grammar_hash at 32
 evidence.h struct sot_mrepro_t .grammar_hash size 32
+evidence.h struct sot_payload_t size 32
+evidence.h struct sot_payload_t .magic at 0
+evidence.h struct sot_payload_t .magic size 4
+evidence.h struct sot_payload_t .slot at 4
+evidence.h struct sot_payload_t .slot size 1
+evidence.h struct sot_payload_t .kind at 5
+evidence.h struct sot_payload_t .kind size 1
+evidence.h struct sot_payload_t .conn at 6
+evidence.h struct sot_payload_t .conn size 2
+evidence.h struct sot_payload_t .status at 8
+evidence.h struct sot_payload_t .status size 2
+evidence.h struct sot_payload_t ._rsvd at 10
+evidence.h struct sot_payload_t ._rsvd size 2
+evidence.h struct sot_payload_t .len at 12
+evidence.h struct sot_payload_t .len size 4
+evidence.h struct sot_payload_t .mount at 16
+evidence.h struct sot_payload_t .mount size 4
+evidence.h struct sot_payload_t ._rsvd2 at 20
+evidence.h struct sot_payload_t ._rsvd2 size 4
+evidence.h struct sot_payload_t .event_seq at 24
+evidence.h struct sot_payload_t .event_seq size 8
 evidence.h const SOT_EVID_EVENT 1
 evidence.h const SOT_EVID_MREPRO 2
+evidence.h const SOT_EVID_PAYLOAD 3
 evidence.h const SOT_TWIN_ACCEPTED 0
 evidence.h const SOT_TWIN_SILENT 255
 evidence.h const SOT_TWIN_TIMEOUT 256
@@ -81,6 +103,8 @@ evidence.h const SOT_MREPRO_MAGIC 827347533
 evidence.h const SOT_MREPRO_INPUT_MAX 260
 evidence.h const SOT_MREPRO_REPLY_MAX 260
 evidence.h const SOT_MREPRO_MAX 584
+evidence.h const SOT_PAYLOAD_MAGIC 827933008
+evidence.h const SOT_PAYLOAD_MAX 292
 export.h struct sot_export_hdr_t size 144
 export.h struct sot_export_hdr_t .magic at 0
 export.h struct sot_export_hdr_t .magic size 8
@@ -114,11 +138,13 @@ fs_ctl.h const SOT_CTL_FS_SNAPSHOT 36
 fs_ctl.h const SOT_CTL_FS_VERIFY 37
 fs_ctl.h const SOT_CTL_FS_CHUNK 38
 fs_ctl.h const SOT_CTL_FS_EXPORT 39
+fs_ctl.h const SOT_CTL_FS_TRACE 40
 fs_ctl.h const SOT_FS_SNAPSHOT_PIN 0
 fs_ctl.h const SOT_FS_SNAPSHOT_RELEASE 1
 fs_ctl.h const SOT_FS_NAME_MAX 32
 fs_ctl.h const SOT_FS_PUT_MAX 1024
 fs_ctl.h const SOT_FS_REQ_MAX 1081
+fs_ctl.h text SOT_TRACE_EXPORT_DOMAIN size 49
 image.h struct sot_image_hdr_t size 120
 image.h struct sot_image_hdr_t .magic at 0
 image.h struct sot_image_hdr_t .magic size 8
@@ -373,6 +399,37 @@ stream.h const SOT_STREAM_DATA 2
 stream.h const SOT_STREAM_CLOSE 3
 stream.h const SOT_STREAM_MAX_CONNS 4
 stream.h const SOT_STREAM_CHUNK 1024
+trace.h struct sot_trace_rec_t size 112
+trace.h struct sot_trace_rec_t .seq at 0
+trace.h struct sot_trace_rec_t .seq size 8
+trace.h struct sot_trace_rec_t .source at 8
+trace.h struct sot_trace_rec_t .source size 1
+trace.h struct sot_trace_rec_t ._pad at 9
+trace.h struct sot_trace_rec_t ._pad size 3
+trace.h struct sot_trace_rec_t .mount at 12
+trace.h struct sot_trace_rec_t .mount size 4
+trace.h struct sot_trace_rec_t .ev at 16
+trace.h struct sot_trace_rec_t .ev size 64
+trace.h struct sot_trace_rec_t .chain at 80
+trace.h struct sot_trace_rec_t .chain size 32
+trace.h const SOT_TRACE_GATE 0
+trace.h const SOT_TRACE_SHADOW 1
+trace.h const SOT_TRACE_ZCORE 2
+trace.h const SOT_TRACE_ORCH 3
+trace.h const SOT_TRACE_SOURCES 4
+trace.h const SOT_MEV_Z_DECOY_CAPTURE 32
+trace.h const SOT_MEV_Z_WM_FAULT 33
+trace.h const SOT_MEV_Z_WM_HANG 34
+trace.h const SOT_MEV_Z_CLIP_BLOCKED 35
+trace.h const SOT_MEV_Z_CLIP_ALLOWED 36
+trace.h const SOT_MEV_SLOT_START 48
+trace.h const SOT_MEV_SLOT_STOP 49
+trace.h const SOT_MEV_SLOT_STATE 50
+trace.h const SOT_MEV_TRACE_LOST 63
+trace.h const SOT_CTL_TRACE_TAIL 48
+trace.h const SOT_CTL_TRACE_SLOT 49
+trace.h const SOT_TRACE_NO_SLOT 255
+trace.h const SOT_TRACE_CHAIN_INPUT 105
 verdict.h struct sot_verdict_t size 16
 verdict.h struct sot_verdict_t .tap_seq at 0
 verdict.h struct sot_verdict_t .tap_seq size 8

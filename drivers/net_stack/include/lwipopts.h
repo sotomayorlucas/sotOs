@@ -45,6 +45,12 @@ signed char net_persona_in(struct tcp_pcb *pcb, struct tcp_hdr *hdr, unsigned sh
 #define LWIP_HOOK_TCP_OUT_TCPOPT_LENGTH(pcb, len)        net_persona_optlen(pcb, len)
 #define LWIP_HOOK_TCP_OUT_ADD_TCPOPTS(p, hdr, pcb, opts) net_persona_shape(p, hdr, pcb, opts)
 #define LWIP_HOOK_TCP_INPACKET_PCB(pcb, hdr, optlen, opt1len, opt2, p) net_persona_in(pcb, hdr, optlen, opt1len, opt2, p)
+/* Cada slot señuelo tiene su dirección IP y su interfaz (v1.3, net_stack.c). Lo que sale con la
+ * dirección de un señuelo sale por la interfaz de ese señuelo; lo demás, por la de siempre. */
+struct netif;
+struct ip4_addr;
+struct netif *net_route_by_source(const struct ip4_addr *src, const struct ip4_addr *dest);
+#define LWIP_HOOK_IP4_ROUTE_SRC(src, dest)               net_route_by_source(src, dest)
 /* Cupos por puerto (net_stack.c). Con la cola de espera activada, lwIP no crea
  * para un puerto más conexiones a medio abrir que su cola; sumadas a las de su
  * tabla, un puerto retiene a lo sumo 2 * L_SLOT_CONNS bloques de conexión que la

@@ -117,15 +117,16 @@ static int put_number(gfx_surf_t *s, int x, int y, const char *label, uint64_t v
     return x + 2 * GFX_CW;
 }
 
-/* Con las mismas palabras que usa `mercury attenuate` en sotsh: entran las de
- * todos los slots en un renglón. */
+/* Con las mismas palabras que usa `mercury attenuate` en sotsh, y nada más: así entran las de
+ * los seis slots en un renglón, estén como estén (hasta v1.2 se aclaraba "solo lectura" y "nada
+ * pasa", y con seis slots ya no cabía). */
 static const char *attenuation_name(uint32_t mask)
 {
     switch (mask) {
     case SOT_ATT_READ | SOT_ATT_WRITE: return "rw";
-    case SOT_ATT_READ:                 return "ro (solo lectura)";
+    case SOT_ATT_READ:                 return "ro";
     case SOT_ATT_WRITE:                return "wo";
-    default:                           return "none (nada pasa)";
+    default:                           return "none";
     }
 }
 
@@ -143,7 +144,7 @@ static void draw_summary(gfx_surf_t *s)
     /* Una por slot. El número de slots viene de otro PD: se acota al de la página. */
     uint32_t nslots = st.nslots < SOT_MERC_STATUS_SLOTS_MAX ? st.nslots : SOT_MERC_STATUS_SLOTS_MAX;
     for (uint32_t i = 0; i < nslots; i++) {
-        char label[] = "  0 ";             /* corto: los cinco slots entran en el renglon */
+        char label[] = "  0 ";             /* corto: los seis slots entran en el renglon */
         label[2] = (char)('0' + i);
         if (sot_merc_slot_attenuation(&st, i) == SOT_MERC_SLOT_ABSENT) continue;
         x = gfx_text(s, x, 6, label, COL_DIM, GFX_TRANSPARENT);
