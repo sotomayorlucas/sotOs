@@ -50,7 +50,7 @@ void orch_init(void)
     }
 }
 
-void orch_trace(uint8_t kind, uint8_t slot, uint16_t status)
+void orch_trace_arg(uint8_t kind, uint8_t slot, uint16_t status, uint32_t arg)
 {
     sot_mev_t e;
     if (!trace_log) return;
@@ -58,8 +58,14 @@ void orch_trace(uint8_t kind, uint8_t slot, uint16_t status)
     e.kind = kind;
     e.slot = slot;
     e.status = status;
+    e.len = arg;
     e.field = 0xffff;
     sot_mev_put(trace_log, &e);
+}
+
+void orch_trace(uint8_t kind, uint8_t slot, uint16_t status)
+{
+    orch_trace_arg(kind, slot, status, 0);
 }
 
 int orch_npeers(void) { return NPEERS; }

@@ -111,7 +111,17 @@ Desde v1.4, otros cuatro, solo en aarch64. **Slot 6**, `dave_slot_6` +
 3.12), y su gemelo de Shadow Twin, `twin_slot_6` + `twinbox_6`, que es otro dAVE
 con el mismo ejecutable.
 
-43 PDs y una máquina virtual (36 y ninguna en RISC-V). De terceros y sin modificar: `timer_driver`,
+Desde v1.5, uno más, en las dos arquitecturas: **`sot_web`**, el panel web del
+operador (sección 3.19). Es el primer PD del lado del operador que atiende a la
+red, y cambia una frase que este documento decía desde v0.1: "de la red a un
+slot solo se llega por `mercury_gate`". Ahora hay un segundo camino, de la red
+a la **consola del operador**, que no pasa por la frontera: `net_stack` →
+`sot_web` → `sotsh_orch`. Qué puede viajar por ahí (cinco pedidos, con un
+token) y qué no, está en la sección 3.19; qué se comprueba, en la invariante
+I24 de `tests/check_sdf.py`; y lo que eso le agrega a lo que hay que creer, en
+las secciones 5 y 6.
+
+44 PDs y una máquina virtual (37 y ninguna en RISC-V). De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
@@ -128,6 +138,9 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    única memoria es la propia y no tienen canales.
 2. **Entre `net_stack` y un slot no hay flecha.** Solo se llega pasando por
    `mercury_gate`. Vale para los siete slots y para lo que tienen adentro.
+   Desde v1.5 `net_stack` tiene una segunda flecha, hacia `sot_web`: por ahí no
+   se llega a ningún slot, sino a la consola del operador, y solo con pedidos
+   de una lista cerrada (sección 3.19; `check_sdf.py`, I2 e I24).
 3. **Entre dos slots no hay flecha.** Ningún par comparte una región ni un
    canal. Lo único que tienen en común son los tres PDs que los gobiernan o
    los muestran: `mercury_gate`, `sotsh_orch` y el compositor.
@@ -138,12 +151,13 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Por la misma razón Shadow Twin tampoco lo usa: su watchdog cuenta los ticks
    de `shadow_tick`, un PD sin dispositivo ni memoria compartida cuyo período
    de planificación hace de reloj (sección 3.6).
-6. **Al disco solo llega `sotfs`, y a `sotfs` solo llegan cuatro PDs.**
+6. **Al disco solo llega `sotfs`, y a `sotfs` solo llegan cinco PDs.**
    `virtio_blk_drv` no tiene más vecino que `sotfs`. `sotfs` habla con el
    driver, con `mercury_gate` (que le manda evidencia por un anillo que solo el
    gate escribe), con `sotsh_orch` (que le pregunta) y, desde v1.3, con
    `sot_trace` (que le manda sus registros por otro anillo que solo él
-   escribe). Ningún slot, ni su
+   escribe). Desde v1.5 el quinto es `sot_web`, y en el otro sentido: `sotfs`
+   le deja el paquete forense en un anillo que `sot_web` solo lee. Ningún slot, ni su
    invitado, ni el gemelo, ni la red, ni el escritorio, ni `mercury_shadow`
    tienen camino al disco que no pase por uno de esos. Desde v0.6 `sotfs`
    aloja además el motor de sotDB (sección 3.8): el grafo no cambió, y como
@@ -155,8 +169,8 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    gemelo "recibe de la red" es una copia que le arma Shadow Twin.
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
-las comprueba sobre el SDF en cada corrida (hoy son 23 invariantes, I1 a I23),
-junto con 120 defectos plantados que tiene que detectar (91 en RISC-V).
+las comprueba sobre el SDF en cada corrida (hoy son 24 invariantes, I1 a I24),
+junto con 136 defectos plantados que tiene que detectar (107 en RISC-V).
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
@@ -179,7 +193,7 @@ TCP que se le enruta ([layout.h](../system/include/layout.h)) y, desde v0.4,
 | En deception aparenta | un controlador de bombeo | un medidor de energía | la celda de un alimentador de una subestación | el caché de sesiones de una aplicación web |
 | Clase (v1.2, sección 3.16) | producción | producción | producción | señuelo: por la red se muestra como un servidor Linux |
 
-La tabla muestra cuatro. Hay dos filas más, con el mismo molde: el **slot 4**
+La tabla muestra cuatro. Hay tres filas más, con el mismo molde: el **slot 4**
 (un programa de Windows sobre dAVE, Modbus/TCP por `:5030`, solo en aarch64,
 señuelo con perfil `plc`; sección 3.12) y, desde v1.3, el **slot 5** (un
 servidor HTTP/1.1 sobre LucAs, por `:8080`, de producción; sección 3.18) y,
@@ -938,6 +952,74 @@ corta) y por adentro (la nota que guarda el servidor no cambió; cada rechazo
 quedó en sotTrace con su motivo; la contraseña que "probó el atacante" está
 entera en el paquete firmado).
 
+**3.19 sotWeb: el operador en un navegador** (v1.5,
+[userland/sotweb/](../userland/sotweb/README.md),
+[sot/web.h](../core/ipc_contracts/include/sot/web.h)). Hasta v1.4 el operador
+tenía una terminal (`sotsh`) y un monitor (`mercury-ui`), los dos en la
+pantalla de la máquina. sotWeb muestra lo mismo en un navegador: los slots con
+su estado, su dirección y su atenuación; los contadores de la frontera; los
+últimos registros de sotTrace; y qué mapea cada PD, sacado del SDF. Y deja
+hacer cinco cosas con un clic.
+
+El problema de diseño es uno solo: un servidor web es código que lee bytes de
+desconocidos, y este además tiene que poder tocar la defensa. La respuesta es
+la misma que en el resto del sistema, partirlo:
+
+```
+ navegador ──► net_stack ══► sot_web ── pide: (acción, slot, argumento) ──► sotsh_orch ──► mercury_gate,
+               cupo propio   lee bytes de la red,   12 bytes, lista cerrada   tiene la autoridad;     los slots,
+                             no puede nada                                    muestra y anota         z_core, sotfs
+```
+
+- **`sot_web` lee la red y no puede nada.** Mapea en solo lectura la página de
+  estado de la frontera, los últimos registros que publica `sot_trace` y una
+  página de `sotsh_orch`. Lo único que escribe hacia el plano de control es un
+  anillo de pedidos de 12 bytes: un número de acción, un slot y un argumento.
+  No tiene canal ni memoria en común con `mercury_gate`, con ningún slot, con
+  Shadow Twin ni con el escritorio.
+- **`sotsh_orch` tiene la autoridad y no lee la red.** Toma el pedido, arma
+  *él* la orden con una tabla (`web_command`, en
+  [userland/sotsh/main.c](../userland/sotsh/main.c)), la muestra en la terminal
+  como `[sotweb] mercury attenuate slot0 ro`, la ejecuta por el mismo camino
+  que si se hubiera tipeado y la anota en sotTrace (`WEB-ACCION`). Lo que no
+  está en la tabla no se hace, y queda anotado (`WEB-RECHAZADA`). El panel no
+  puede mandar un comando: no hay texto que viaje.
+- **El token no está en el PD que atiende a la red.** Lo genera `sotfs` (un
+  SHA-256 de su semilla de firma y del número de montaje: cambia en cada
+  arranque), se lo entrega solo a `sotsh_orch`, y este lo muestra en la
+  terminal cuando el operador escribe `web token`. A `sot_web` le llega su
+  hash. Hasta ese momento el panel está **cerrado**: no contesta nada de
+  `/api`. `web off` lo vuelve a cerrar.
+- **El puerto de gestión tiene su cupo** ([web_lane.h](../drivers/net_stack/web_lane.h)):
+  sus ocho conexiones, sus anillos y su parte de la memoria de lwIP no son los
+  de los slots. Atiende solo en la dirección de producción: en la de un señuelo
+  ese puerto no existe.
+
+Las cinco acciones son atenuar un slot (`rw`, `ro`, `none`), cambiar el perfil
+de la frontera, reiniciar un slot, reiniciar `z_wm` y pedir el paquete forense.
+La última recorre el camino más largo: `sot_web` lo pide, `sotsh_orch` se lo
+encarga a `sotfs`, y `sotfs` deja en un anillo hacia `sot_web` los mismos
+renglones que `trace export` saca por el serie, con la misma firma. El archivo
+que baja el navegador lo comprueba `tools/verify_forensic_bundle.py` sin
+cambios, y trae, entre lo demás, lo que el propio panel hizo.
+
+`zwm restart` es nuevo en `sotsh` también: `sotsh_orch` le manda a `z_core` una
+notificación, sin un byte de datos, y `z_core` reinicia la política de ventanas
+como cuando se cuelga, pero anotándolo como pedido (`WM-REINICIO`).
+
+El HTTP de `sot_web` ([web_http.h](../userland/sotweb/web_http.h)) es el mismo
+subconjunto estricto que la frontera les aplica a los slots (sección 3.18), con
+límites para un navegador: solo `GET` y `POST`, fin de línea CR LF, `Host` una
+vez, nada de `Transfer-Encoding`, `Content-Length` a lo sumo una vez y en su
+única escritura. Una conexión, un pedido, una respuesta, y se cierra. La página
+son tres archivos que viajan dentro del ELF: no carga nada de ningún otro
+servidor, y la política de contenido que la acompaña tampoco se lo permitiría.
+Nada de lo que viene del sistema se mete en la página como HTML: los primeros
+bytes de un mensaje, que los escribió un desconocido, viajan en hexadecimal.
+
+Para verlo andar: `python3 tests/webapp_qemu.py`. O `make run`, `web token` en
+`sotsh`, y `http://127.0.0.1:59090/` en un navegador.
+
 ## 4. El escritorio
 
 **Identidad por canal** ([userland/zserver/core_main.c](../userland/zserver/core_main.c)).
@@ -1008,8 +1090,9 @@ el build.
 
 Acá "slot" es la unidad de confinamiento: lo que queda del otro lado de
 `mercury_gate`. En el slot 0 es `lucas_slot_0` y su sotBox; en el slot 1,
-`sothyper_vmm_0` y su VM; en el slot 2, `lucas_slot_2` y su sotBox; en el slot 3, `lucas_slot_3` y su
-sotBox; en el slot 4, `dave_slot_4` y el suyo.
+`sothyper_vmm_0` y su VM; en los slots 2, 3 y 5, `lucas_slot_2`, `lucas_slot_3`
+y `lucas_slot_5`, cada uno con su sotBox; y en los slots 4 y 6, `dave_slot_4` y
+`dave_slot_6`, con los suyos.
 
 **Qué se quiere garantizar.**
 
@@ -1199,8 +1282,8 @@ ni los dibuja), y **sí** en el de a quién le llegan las teclas: sección 3.15.
   comic-vm y un descriptor por protocolo. `twin_slot_2` no comparte nada con
   el slot 2, con el otro gemelo, con la red ni con el escritorio
   (`check_sdf.py`, I19, con defectos plantados).
-- *Una cápsula lleva hasta 292 bytes* (una trama DNP3 entera) en lugar de
-  260. Es una cota de la implementación: el formato MCP1 no cambió.
+- *Una cápsula lleva hasta 292 bytes* (una trama DNP3 entera) en lugar
+  de 260. Es una cota de la implementación: el formato MCP1 no cambió.
 - *Contratos.* `sot/mercury_events.h` ganó `SOT_MEV_STATUS_STAGE` y el nombre
   con que se muestra un rechazo de una etapa previa al reconocedor; lo
   anterior no se movió. `sot/evidence.h` solo ganó comentarios. `layout.h`
@@ -1233,6 +1316,28 @@ evidencia.
   verificar); las cuatro que había no cambiaron de número ni de argumentos.
   `sot/evidence.h`, `sot/ctl.h` y `sot/ring.h` no se tocaron. Ninguna región
   compartida nueva.
+
+**Qué cambió en el TCB en v1.5: sotWeb.** G1 dice "dentro de su atenuación
+vigente", y la atenuación vigente la fija el operador. Hasta v1.4 el operador
+era quien tuviera el teclado de la máquina. Desde v1.5 es también **quien tenga
+el token del panel**, por la red. Eso agranda lo que hay que creer:
+
+| Hay que creerle a | Qué |
+|---|---|
+| el token, y la red por donde viaja | va en claro: quien lo ve puede hacer las cinco acciones, entre ellas pasar un slot de `ro` a `rw` o sacar a la frontera del perfil que tenía |
+| `sot_web` | no para los datos de los slots (no los alcanza), pero **sí para esas cinco acciones**: el token lo comprueba él. Un `sot_web` comprometido las puede pedir sin token |
+| `sotsh_orch` | como antes, y además es quien decide que un pedido del panel está en la lista |
+| `sotfs`, por su semilla | ya firmaba la evidencia; ahora de esa semilla sale también el token |
+| el navegador del operador | está afuera del sistema. Quien lo controla tiene el token |
+
+Lo que **no** cambia: `sot_web` no está en el camino de ningún mensaje hacia un
+slot, no puede leer ni escribir la memoria de nadie, no puede cargar un
+programa, no puede falsificar un registro de sotTrace ni la firma de un
+paquete, y todo lo que hace queda a su nombre. G2, G3 y G5 no dependen de él.
+G4 tampoco: tiene menos prioridad que todos aquellos con los que habla.
+
+El perfil sin escritorio no tiene panel: su `net_stack` es el mismo binario y
+no abre el puerto de gestión, porque el SDF no le da esos anillos.
 
 **El perfil sin escritorio** (`system/clementina_nanovm.system`) es el slot 1
 solo, con los mismos binarios de red, de Mercury y del VMM. Persigue G1, G2 y
@@ -1311,7 +1416,7 @@ Primero el resumen, y después el detalle de cada renglón.
 |---|---|---|---|
 | Kernel seL4 | existe para otras configuraciones; **no para las dos que usamos** (abajo) | | |
 | Microkit, sDDF, libvmm, lwIP | no | no | las nuestras, de punta a punta |
-| Topología (SDF) | no | no | `check_sdf.py`: 23 invariantes sobre el mismo archivo que usa Microkit, con 120 defectos plantados en aarch64 y 91 en RISC-V |
+| Topología (SDF) | no | no | `check_sdf.py`: 24 invariantes sobre el mismo archivo que usa Microkit, con 136 defectos plantados en aarch64 y 107 en RISC-V |
 | Etapa de enlace de DNP3 | no | **CBMC**: toda trama que el formato admite, en sus 251 largos y con cualquier contenido | corpus de 474 tramas contra un modelo; fuzzing igual en tres arquitecturas |
 | Lector de RESP | no | **CBMC**: todo mensaje de hasta 20 bytes | 6.167 mensajes contra un modelo |
 | Máquinas de sesión (DNP3 y RESP) | no | **CBMC**: toda secuencia de 6 mensajes | `session_test`, `gate_test`, QEMU |
@@ -1323,6 +1428,7 @@ Primero el resumen, y después el detalle de cada renglón.
 | Motor de sotDB | no | **Kani**: 26 propiedades de nodos, páginas de libres y superbloque, cada una con sus cotas; las transacciones, no | disco hostil, cortes en cada operación, modelo, fuzzing |
 | `mercury_gate` (`gate.c`), Shadow Twin | no | no | `gate_test`, slot hostil en QEMU |
 | sotTrace: numerar, encadenar, guardar y exportar (v1.3) | no | **CBMC** (v1.4), con el hash abstraído: con la página de una fuente hostil (3 eventos, su índice cambiando hasta 12 veces por llamada) nada se lee afuera; número siguiente, fuente cierta y el filtro de recientes, como pasos de una inducción desde cualquier estado. Guardar y exportar, no | host (30 comprobaciones y 16 defectos plantados), QEMU, y el paquete verificado fuera del sistema |
+| sotWeb: lo que `sot_web` acepta de la red, y el PD entero (v1.5) | no | no | el parser: host, un millón de pedidos rotos bajo ASan y 23 defectos plantados. El PD: por la red en QEMU, con 18 más. La página: en un Chrome sin cabeza, donde lo hay |
 | Z Server: lo que `z_core` acepta de la página de un cliente (`zsurface.c`) | no | **CBMC**: toda página, cambiando en cada lectura, y toda región | host, slot hostil en QEMU |
 | Z Server: la escena de `z_wm`, a qué le pega el puntero y la copia final de píxeles | no | **CBMC**: escenas de hasta 12 superficies al validar y 8 al buscar a qué le pega el puntero (v1.4; antes 6 y 4), pantalla de 4x3 | host y QEMU |
 | Z Server: la política (`wm.c`), el reinicio de `z_wm`, captura y portapapeles | no | no | host y QEMU, con `z_wm` muerto y colgado |
@@ -1670,7 +1776,7 @@ propio modelo de la máquina, no el binario ni el compilador. Se corren con
 `make verify`, aparte de `make test`; las herramientas están fijadas en
 `third_party/verify.lock`.
 
-| Qué | Herramienta | Qué se comprobó | Con qué cotas |
+| Qué | Con qué | Qué se comprobó | Con qué cotas |
 |---|---|---|---|
 | `mercury/dnp3/dnp3_link.c` | CBMC 6.11.0 | ningún acceso fuera de los buffers, que miden lo justo, y ninguna cuenta desborda; la delimitación no pasa de lo que hay; desarmar una trama y rearmarla da la misma, CRC incluidos | **todas** las tramas que el formato admite: los 251 largos de datos de usuario, con cualquier contenido |
 | `sot/ring.h` | CBMC | con el otro extremo hostil (su índice vale cualquier cosa, y otra en cada lectura): ningún acceso afuera, nadie escribe la región ajena, un índice imposible se descarta; y entre dos extremos honestos, FIFO | anillos de hasta 32 bytes de datos (23 para FIFO). El sistema usa de 4 a 28 KiB |
@@ -1728,7 +1834,7 @@ Los tres defectos:
 protocolo y verificación acotada de las dos cosas. Tampoco acá hay pruebas
 formales.
 
-| Qué | Herramienta | Qué se comprobó | Con qué cotas |
+| Qué | Con qué | Qué se comprobó | Con qué cotas |
 |---|---|---|---|
 | la tabla de sesión de DNP3, con el motor que la interpreta | CBMC | un `OPERATE` pasa **si y solo si** antes hubo su `SELECT`, con la misma marca y la misma clave, después su confirmación, y ningún otro pedido en el medio | toda secuencia de 6 mensajes de cualquier clase |
 | la tabla de sesión de RESP | CBMC | ningún pedido pasa con otro sin contestar, y ninguna respuesta sale si no es de la clase del pendiente | toda secuencia de 6 mensajes |
@@ -1813,7 +1919,7 @@ herramienta: lo sostienen pruebas, con defectos plantados donde se dice.
 **Lo que agrega v1.1, y sus límites.** Z Server: verificación acotada de lo que
 `z_core` le cree a un cliente y a `z_wm`, y pruebas de lo demás.
 
-| Qué | Herramienta | Qué se comprobó | Con qué cotas |
+| Qué | Con qué | Qué se comprobó | Con qué cotas |
 |---|---|---|---|
 | `zsurface.c` | CBMC | con la página del cliente devolviendo **un valor distinto en cada lectura**: si se acepta, el índice de buffer existe, `offset + stride * height` entra en la región sin que ninguna cuenta dé la vuelta, y el daño queda adentro. Con la página quieta, se acepta si y solo si es válida | toda página y toda región. "Todo píxel cae adentro" se comprueba además tal cual hasta 64 de lado; para más, sale de lo anterior por aritmética |
 | `zscene.c` | CBMC | de cualquier escena queda una vista con índices válidos, sin repetidos, rectángulos dentro de sus topes y un foco que existe | escenas de hasta **12** superficies (v1.4; antes 6), y de 8 para el puntero; el sistema usa 32 |
@@ -2090,32 +2196,103 @@ sobre entradas muy chicas, y hay que leerlos así:
 - CBMC encontró un defecto real, chico: `trace_recent` comparaba el slot pedido
   como un byte, y pedir el 258 devolvía los del 2. Nadie lo llamaba así.
 
+**Lo que agrega v1.5, y sus límites.** sotWeb es cómodo, y es la pieza de este
+sistema que más conviene mirar con desconfianza. Lo que hay que saber antes de
+abrirlo:
+
+*Lo que cambia en la arquitectura.*
+
+- *La red llega al plano del operador sin pasar por la frontera.* Es un camino
+  nuevo (`net_stack` → `sot_web` → `sotsh_orch`), y es a propósito. Lo que se
+  comprueba es que sea el único otro (I2), y qué mapea y con quién habla
+  `sot_web`, región por región (I24, con 16 defectos plantados). Eso acota lo
+  que un `sot_web` comprometido alcanza; no lo vuelve confiable.
+- *Un `sot_web` comprometido puede pedir las cinco acciones sin token.* El
+  token lo compara él. Puede, entonces, abrir un slot que el operador había
+  puesto en solo lectura, cambiar el perfil, reiniciar slots y `z_wm`, y pedir
+  paquetes. También lee lo que ya leía: el estado de la frontera y los últimos
+  128 registros de sotTrace, con los primeros 32 bytes de cada mensaje de cada
+  slot. Y puede llenarle la terminal al operador de renglones `[sotweb]` y el
+  registro de eventos (que en sotDB no tiene cupo: límite de v1.3). Lo que no
+  puede: pedir otra cosa, tocar la frontera o un slot por su cuenta, ni hacer
+  algo sin que quede en sotTrace a nombre del panel.
+- *`sot_web` no está verificado con una herramienta.* Su parser tiene pruebas
+  de host, un millón de pedidos rotos bajo ASan y 23 defectos plantados; el PD
+  entero, una prueba por la red con 18 más. Son unas 600 líneas de C escritas a
+  mano que leen bytes de desconocidos, sobre lwIP, que es de terceros.
+
+*El token.*
+
+- *Va por HTTP en claro.* No hay TLS: quien escucha esa red lo ve y lo puede
+  usar, y puede cambiar lo que el operador ve. El panel es para una red de
+  administración o para un túnel; no para una red compartida. En QEMU el
+  puerto se publica solo en `127.0.0.1`.
+- *El puerto está en la misma dirección que los servicios de producción.* No
+  hay una interfaz de gestión aparte. En las direcciones de los señuelos no
+  atiende; en la de producción, sí, para quien llegue.
+- *Vale lo que valga la semilla de `sotfs`.* Con la clave de desarrollo, que es
+  pública, cualquiera que sepa cuántas veces se montó el disco lo calcula:
+  `tests/webapp_qemu.py` lo hace. Con una clave propia son 96 bits.
+- *No hay límite de intentos ni bloqueo.* Los intentos sin token quedan en
+  sotTrace (el primero, y después uno de cada 32), y nada más.
+- *Un token por arranque, para todos.* No hay usuarios ni permisos: quien lo
+  tiene puede las cinco cosas. `web off` lo invalida hasta el próximo
+  `web token`, que vuelve a dar el mismo.
+- *El navegador está afuera.* La página guarda el token en la memoria de la
+  pestaña: quien controla ese navegador lo tiene. La prueba principal
+  (`webapp_qemu.py`) habla HTTP a mano y no ejecuta el JavaScript. La página
+  se prueba aparte, en un Chrome sin cabeza (`webapp_browser.py`, 35
+  comprobaciones): **en un solo navegador, y solo donde hay uno instalado**;
+  donde no, sale informada como omitida. Firefox y Safari no se probaron.
+
+*Lo que muestra.*
+
+- *El estado de un slot es lo que cree la consola*, no una medición: "corriendo"
+  quiere decir que arrancó y no avisó otra cosa.
+- *El mapa de capacidades es el del SDF con que se armó la imagen.* Es lo que
+  Microkit repartió al arrancar, y el panel no lo mide: lo trae escrito.
+- *El panel no es el registro.* Muestra hasta 64 registros por consulta, de los
+  últimos 128. Si entre dos consultas hubo más, los números saltan y se ve; lo
+  completo está en sotDB.
+- *El paquete que baja del panel trae los registros más nuevos que entran en
+  medio mebibyte* (unos 1.400). La firma dice desde cuál. El completo sale por
+  el serie, con `trace export`.
+- *Ocho conexiones, un pedido cada una, diez segundos de espera.* Quien abre
+  conexiones sin parar deja al operador sin panel. No deja a los slots sin
+  lugar (el cupo es otro), pero todos comparten `net_stack` y su presupuesto.
+  Y las respuestas del panel salen por un solo anillo, en orden: una descarga
+  que nadie lee frena a las demás hasta que vence, a los diez segundos.
+
 ## 7. Niveles de ejecución
 
-| Nivel | Qué es | Estado en v0.5 |
+| Nivel | Qué es | Estado en v1.5 |
 |---|---|---|
-| 1 | PD nativo de Microkit | todo el userland propio, en AArch64 y en RISC-V |
-| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux aarch64 y, desde v0.5, Linux riscv64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema; es el slot 0 (un servidor Modbus en C), el slot 2 (una estación remota DNP3 en C++ sin biblioteca estándar) y sus dos gemelos de Shadow Twin. **daVE** (Windows): no migrado |
-| 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot 1 del escritorio, detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`) y con las ventanas de un cliente Wayland del invitado en el compositor (`wayland_bridge` en el VMM, túnel por una segunda consola virtio). Un vCPU, 256 MiB, sin Shadow Twin. **Solo en AArch64**: en RISC-V no hay con qué (sección 9) |
+| 1 | PD nativo de Microkit | todo el userland propio, en AArch64 y en RISC-V: la frontera, Shadow Twin, `sotfs`, sotTrace, Z Server, la consola y, desde v1.5, el panel web |
+| 2 | ABI de un sistema existente en espacio de usuario | **LucAs** (Linux, aarch64 y riscv64): un proceso de un hilo con sockets y consola, 17 llamadas al sistema. Son los slots 0 (Modbus/TCP, con libmodbus), 2 (DNP3, con opendnp3), 3 (RESP) y 5 (HTTP/1.1), y los gemelos de los tres primeros. **dAVE** (Windows ARM64, desde v0.9; solo en AArch64): un programa de consola PE32+ de un hilo, 27 funciones de Win32. Son los slots 4 (un medidor Modbus) y 6 (`httpd.exe`), y el gemelo del 6. Qué entra y qué no, en [COMPATIBILITY.md](COMPATIBILITY.md) |
+| 3 | nanoVM con VMM en espacio de usuario | **sotHyper** sobre libvmm: un Linux entero como slot 1, detrás de Mercury (Split-TCP dentro del VMM, consola virtio, control desde `sotsh`), con hasta tres programas Wayland del invitado en el escritorio (`wayland_bridge` en el VMM) y, desde v1.4, `slot 1 reset` para devolverlo a su imagen. Un vCPU, 256 MiB, sin disco y sin Shadow Twin. **Solo en AArch64**: en RISC-V no hay con qué (sección 9) |
 
 ## 8. Dónde está cada cosa
 
 | Directorio | Contenido |
 |---|---|
 | `system/` | los SDF (uno por placa, y el perfil sin escritorio), `layout.h`, y por placa `board/<placa>/`: sus direcciones (`board_layout.h`) y cómo se compila y se emula (`board.mk`) |
-| `core/ipc_contracts/` | los contratos entre PDs: anillos, flujos, Wayland, control, eventos |
+| `core/ipc_contracts/` | los contratos entre PDs (`sot/*.h`): anillos, flujos, cápsulas, control, eventos, evidencia, Z Server, sotTrace, sotWeb. Congelados desde 1.0: solo se agrega al final |
 | `core/orch/` | orquestación: qué pares alcanza `sotsh_orch` y cómo les habla |
 | `core/sotfs/` | lo persistente: el reparto del disco y la bitácora (`sotfs.c`), el almacén de artefactos sobre sotDB (`store.c`) y el PD (`sotfs_pd.c`) |
 | `core/sotdb/` | sotDB: el motor (`src/`, Rust sin `unsafe`), su frontera con C (`ffi/`) y su batería de host |
+| `core/sottrace/` | sotTrace: la lógica de numerar y encadenar (`trace.c`) y el PD que lee las páginas de eventos (`trace_pd.c`) |
+| `core/image/` | la admisión de un programa firmado guardado en sotDB (`image_intake.c`) |
 | `mercury/langsec/` | comic: compiladores, comic-vm, gramáticas, especificación y sus pruebas |
 | `mercury/capsules/` | cápsulas MCP1 firmadas, Ed25519, SHA-256, SHA-512 |
-| `mercury/gate/` | el PD de frontera y su tabla de slots; un descriptor por protocolo (`proto.h`, `proto_modbus.c`, `proto_dnp3.c`); señuelos (`decoy*.c`, `dnp3_decoy.c`) y armado de `.mrepro` (`mrepro.c`) |
-| `mercury/dnp3/` | lo de DNP3 que comparten el gate y Shadow Twin: la etapa de enlace escrita a mano (`dnp3_link.c`) y la tabla de funciones (`dnp3_app.c`) |
+| `mercury/gate/` | el PD de frontera y su tabla de slots; un descriptor por protocolo (`proto.h` y `proto_modbus.c`, `proto_dnp3.c`, `proto_resp.c`, `proto_http.c`); las máquinas de sesión (`session.c`); señuelos (`decoy*.c` y uno por protocolo) y armado de `.mrepro` (`mrepro.c`) |
+| `mercury/dnp3/`, `mercury/resp/`, `mercury/http/` | lo de cada protocolo que comparten el gate y Shadow Twin: la etapa escrita a mano que comic no puede expresar (`dnp3_link.c`, `resp_wire.c`, `http_wire.c`) y sus tablas |
 | `mercury/shadow_twin/` | oráculo, gemelos, watchdog y su reloj (`tick.c`); cómo se lee a cada legado (`audit_*.c`) |
 | `execution/lucas/` | cargador ELF, servidor de ABI, y los programas Linux que corren en los slots (`guest/`, con el invitado DNP3 en `guest/dnp3/`). Lo que depende de la arquitectura, en `arch/<arquitectura>/` y `guest/arch/<arquitectura>/` |
+| `execution/dave/` | dAVE: el cargador de PE32+ (`pe_image.c`), el servidor de las 27 funciones (`dave.c`) y los dos programas de Windows (`guest/`) |
 | `execution/sothyper/` | VMM sobre libvmm, Split-TCP, el túnel Wayland y el proxy del invitado |
-| `drivers/` | driver virtio-input (teclado y puntero), `net_stack` y, para las placas que lo necesitan, dónde busca sus registros el driver de GPU de sDDF (`virtio_gpu_regs/`). El driver de bloques es el de sDDF, sin copia acá |
-| `userland/` | compositor, biblioteca de UI, terminal, shell, lanzador, monitor, `wayland_bridge` |
+| `drivers/` | driver virtio-input (teclado y puntero), `net_stack` (con la huella de los señuelos, `persona.c`, y el puerto de gestión, `web_lane.c`) y, para las placas que lo necesitan, dónde busca sus registros el driver de GPU de sDDF (`virtio_gpu_regs/`). El driver de bloques es el de sDDF, sin copia acá |
+| `userland/` | `zserver/` (Z Server: `z_core` y `z_wm`), la biblioteca de UI, la terminal, la consola (`sotsh/`), el lanzador, el monitor, `wayland_bridge`, y `sotweb/`: el panel web del operador |
+| `tools/` | lo que corre en el host: generadores del armado, y los verificadores de afuera (`verify_evidence.py`, `verify_forensic_bundle.py`), que no comparten código con el sistema |
 | `tests/`, `demos/` | pruebas y demo reproducible |
 
 ## 9. Dos arquitecturas
@@ -2140,8 +2317,8 @@ que están aisladas detrás de una interfaz chica:
 | Dónde busca sus registros el driver de GPU de sDDF, en una máquina con un transporte por página | `drivers/virtio_gpu_regs/regs_base.c` | una variable; el driver no se modifica |
 
 `mercury/` (el gate, los contratos, las cápsulas, Shadow Twin), `core/orch/`,
-`userland/` y los contratos de `core/ipc_contracts/` no cambiaron en v0.5: son
-los mismos fuentes en las dos arquitecturas. Los números de las llamadas al
+`userland/` y los contratos de `core/ipc_contracts/` no tuvieron que cambiar
+para la segunda arquitectura, y siguen siendo los mismos fuentes en las dos. Los números de las llamadas al
 sistema tampoco: AArch64 y RISC-V usan la misma tabla genérica de Linux, así
 que la tabla de 17 de `lucas.c` vale tal cual para las dos.
 
@@ -2155,8 +2332,8 @@ que la tabla de 17 de `lucas.c` vale tal cual para las dos.
 | RAM que administra el kernel | 1,5 GiB desde `0x60000000` | 2 GiB menos 2 MiB desde `0x80200000` |
 | Regiones de DMA | desde `0x50000000`: RAM de QEMU por debajo de la del kernel | desde `0x100000000`: RAM de QEMU por encima (se le piden 3 GiB) |
 | Arranque | dispositivo `loader` de QEMU, kernel en EL2 | OpenSBI de QEMU y `-kernel`, kernel en modo S |
-| Slots | 0 (LucAs), 1 (sotHyper), 2 (LucAs) | 0 y 2; el 1 está ausente |
-| PDs | 27 y una máquina virtual | 26 |
+| Slots | 0, 2, 3 y 5 (LucAs), 1 (sotHyper), 4 y 6 (dAVE) | 0, 2, 3 y 5; faltan el 1, el 4 y el 6 |
+| PDs | 44 y una máquina virtual | 37 |
 
 **La llamada al sistema del invitado, y P-01.** En las dos arquitecturas el
 mecanismo es el mismo: el invitado ejecuta su instrucción de llamada (`svc` o
@@ -2180,24 +2357,32 @@ hipervisor. No se escribió un VMM propio ni se parcheó nada. El sistema se
 arma sin el slot 1: `mercury_gate`, `sotsh_orch` y el compositor son los
 mismos binarios, ven que el SDF no les mapea los anillos de ese slot y lo dan
 por ausente, como ya hacían con los slots 0 y 2 en el perfil sin escritorio.
+Lo mismo vale, desde v0.9, para dAVE: los slots 4 y 6 son programas de Windows
+para ARM64, y en RISC-V no están.
 Un pedido a `:5020` se corta. `check_sdf.py` comprueba la ausencia (R2, I14).
 `TODO(clementina)`: sotHyper en RISC-V, cuando libvmm y el SDK lo soporten.
 
-**Mediciones.** Las dos imágenes, el 2026-12-31, en QEMU 11.1.4 con emulación
-TCG sobre x86-64, con la máquina libre. Sirven para comparar órdenes de
-magnitud entre las dos emulaciones y para ver qué cambia de tamaño; no dicen
-nada de un procesador real.
+**Mediciones.** Las dos imágenes de v1.5, el 2027-01-01, en QEMU 11.1.4 con
+emulación TCG sobre x86-64, con la máquina libre. Sirven para comparar órdenes
+de magnitud entre las dos emulaciones y para ver qué cambia de tamaño; no dicen
+nada de un procesador real. Se vuelven a sacar con un comando:
+`python3 tests/measure_boards.py` (y lo mismo con `SOTOS_ARCH=riscv64`).
 
 | | `qemu_virt_aarch64` | `qemu_virt_riscv64` |
 |---|---|---|
-| Imagen del sistema (`loader.img`) | 69,2 MB, de los cuales 57 MB son el VMM de sotHyper con el kernel y el initrd de su invitado | 3,3 MB (no hay VMM) |
-| Código y datos de los 23 PDs que están en las dos (`.text` + `.data`) | 1.989 KB | 1.614 KB (19% menos: instrucciones comprimidas) |
-| `mercury_gate` (`.text` + `.data`) | 60,0 KB | 49,1 KB |
-| `mercury_shadow`, con comic-vm en Rust | 57,0 KB | 47,6 KB |
-| `modbus_server` invitado, con libmodbus | 25,9 KB | 19,4 KB |
-| `dnp3_outstation` invitado, con opendnp3 | 235,1 KB | 186,1 KB |
-| De lanzar QEMU a que el gate y Shadow Twin dicen "listo" (mediana de 5) | 0,95 s | 0,35 s (incluye OpenSBI; la imagen es veinte veces más chica) |
-| Una lectura Modbus por una conexión ya abierta, ida y vuelta desde el host (200 seguidas) | mediana 97 ms, p95 128 ms | mediana 94 ms, p95 113 ms |
+| Imagen del sistema (`loader.img`) | 84,7 MB, casi todo el VMM de sotHyper con el kernel y el ramdisk de su invitado | 4,8 MB (no hay VMM) |
+| `mercury_gate` (`.text` + `.data`) | 82,3 KB | 67,4 KB (18% menos: instrucciones comprimidas) |
+| `mercury_shadow`, con comic-vm en Rust | 66,7 KB | 55,6 KB |
+| `net_stack`, con lwIP | 98,6 KB | 80,1 KB |
+| `sotfs`, con sotDB y Ed25519 | 136,8 KB | 123,6 KB |
+| `sot_trace` | 20,9 KB | 17,0 KB |
+| `sot_web`, con la página y el mapa de capacidades adentro | 83,9 KB | 72,9 KB |
+| `z_core` y `z_wm` | 73,5 y 13,2 KB | 64,8 y 11,2 KB |
+| De lanzar QEMU a que el gate y Shadow Twin dicen "listo" (mediana de 5) | 2,74 s | 1,37 s (incluye OpenSBI; la imagen es casi veinte veces más chica) |
+| Una lectura Modbus por una conexión ya abierta, ida y vuelta desde el host (200 seguidas) | mediana 95 ms, p95 123 ms | mediana 94 ms, p95 119 ms |
+
+El arranque tarda más que en v0.5 (era 0,95 y 0,35 s): hay el doble de PDs, y
+la imagen de AArch64 creció con los programas que se le sumaron al invitado.
 
 La latencia de un pedido es casi la misma en las dos, y es alta. La
 explicación más probable, que no se verificó, es que no la domina el

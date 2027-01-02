@@ -75,6 +75,10 @@
 #define L_DECOY4_IP         "10.0.2.17"
 #define L_SLOT_IPS          { L_NET_IP, L_NET_IP, L_NET_IP, L_DECOY3_IP, L_DECOY4_IP, L_NET_IP, L_NET_IP }
 #define L_NET_MASK          "255.255.255.0"
+/* Qué es cada slot, para mostrarlo (sotWeb, v1.5). Lo que vale es la tabla de mercury_gate:
+ * tests/webapp_qemu.py compara esto con lo que dice `mercury status`. */
+#define L_SLOT_KINDS        { "LucAs", "sotHyper", "LucAs", "LucAs", "dAVE", "LucAs", "dAVE" }
+#define L_SLOT_PROTOS       { "Modbus/TCP", "Modbus/TCP", "DNP3", "RESP", "Modbus/TCP", "HTTP/1.1", "HTTP/1.1" }
 
 /* Cupo de conexiones: cada slot tiene L_SLOT_CONNS lugares PROPIOS, en net_stack y en
  * el gate. Quien llena los de un puerto no ocupa ninguno del otro. Entre net_stack y
@@ -134,6 +138,7 @@
 #define L_NETSTACK_PBUF_SIZE  0x40000ull
 #define L_NETSTACK_NPBUF      1024
 #define L_NETSTACK_GATE_VADDR 0x43000000ull
+#define L_NETSTACK_CH_WEB   4
 
 /* ---- anillos (sot/ring.h): bytes de la región de datos de UN sentido ----
  * Cada anillo suma una página de 4 KiB del consumidor; un par ocupa
@@ -150,6 +155,13 @@
 #define L_CON_RING     0x3000ull    /* consola de una nanoVM <-> sotsh_orch */
 #define L_FS_LOG_RING  0x7000ull    /* evidencia mercury_gate -> sotfs (simple, sot/evidence.h) */
 #define L_TRACE_RING   0x7000ull    /* registros sot_trace -> sotfs (simple, sot/trace.h) */
+/* ---- sotWeb (v1.5, sot/web.h) ---- */
+#define L_WEB_PORT          9090        /* el puerto de administración, en la dirección de producción */
+#define L_WEB_CONNS         8           /* su cupo de conexiones, aparte del de los slots */
+#define L_WEB_BUNDLE_RING   0xFF000ull  /* el paquete forense, de sotfs a sot_web (simple) */
+#define L_WEB_REQ_RING      0x1000ull   /* los pedidos de sot_web a sotsh_orch (simple) */
+#define L_WEB_STATE_SIZE    0x1000ull   /* lo que sotsh_orch le publica a sot_web */
+#define L_TRACE_TAIL_SIZE   0x4000ull   /* los últimos registros que publica sot_trace */
 
 /* ---- Mercury ---- */
 #define L_TAP_RING     0xF000ull    /* tap de Shadow Twin (simple) */

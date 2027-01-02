@@ -17,7 +17,7 @@
 #define LWIP_DHCP_DOES_ACD_CHECK         0
 #define LWIP_UDP                        1
 #define MEM_ALIGNMENT                   4
-#define MEM_SIZE                        0x20000
+#define MEM_SIZE                        0x30000     /* 0x20000 de los slots + 0x10000 del puerto de gestión (web_lane.h) */
 #define SYS_LIGHTWEIGHT_PROT            0
 #define LWIP_NETIF_STATUS_CALLBACK      1
 #define CHECKSUM_CHECK_IP               1
@@ -57,9 +57,11 @@ struct netif *net_route_by_source(const struct ip4_addr *src, const struct ip4_a
  * pila no puede reciclar por su cuenta. El fondo alcanza para todos los puertos
  * a la vez, más un margen para las que están terminando de cerrarse. */
 #define TCP_LISTEN_BACKLOG              1
-#define MEMP_NUM_TCP_PCB                (L_SLOT_COUNT * 2 * L_SLOT_CONNS + 4)
-#define MEMP_NUM_TCP_PCB_LISTEN         L_SLOT_COUNT       /* un puerto por slot */
-#define MEMP_NUM_TCP_SEG                64
+/* El puerto de gestión de sotWeb (v1.5) tiene su parte de cada fondo, sumada a la de los slots: lo
+ * que ocupe no se lo saca a ellos. web_lane.c no pasa de WEB_UNSENT_MAX bytes sin confirmar por conexión. */
+#define MEMP_NUM_TCP_PCB                (L_SLOT_COUNT * 2 * L_SLOT_CONNS + 4 + 2 * L_WEB_CONNS)
+#define MEMP_NUM_TCP_PCB_LISTEN         (L_SLOT_COUNT + 1) /* un puerto por slot, y el de gestión */
+#define MEMP_NUM_TCP_SEG                (64 + 6 * L_WEB_CONNS)
 #define MEMP_NUM_PBUF                   64
 #define PBUF_POOL_SIZE                  64
 #define LWIP_STATS                      0

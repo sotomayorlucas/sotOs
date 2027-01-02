@@ -71,7 +71,7 @@ IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf z_core.elf z_wm.elf sotos_term
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
           lucas_slot3.elf twin_slot3.elf lucas_slot5.elf \
           sot_launcher.elf mercury_ui.elf \
-          virtio_blk_drv.elf sotfs.elf shadow_tick.elf sot_trace.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf dave_slot6.elf twin_dave6.elf)
+          virtio_blk_drv.elf sotfs.elf shadow_tick.elf sot_trace.elf sot_web.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf dave_slot6.elf twin_dave6.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -213,6 +213,20 @@ $(B)/sotfs.elf: $(SOTFS_OBJ) $(B)/sotdb_ffi/libsotdb_ffi.a $(B)/libsddf_util_deb
 $(O)/core/sottrace/%.o: CFLAGS += -Imercury/capsules
 $(B)/sot_trace.elf: $(O)/core/sottrace/trace_pd.o $(O)/core/sottrace/trace.o $(O)/mercury/capsules/sha256.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(LIBS) -o $@
+# sotWeb (v1.5): el panel web del operador. La página (tres archivos) y el mapa de capacidades,
+# generado del SDF, van dentro del ELF: no baja nada de ningún lado.
+WEB_UI := userland/sotweb/ui/index.html userland/sotweb/ui/app.css userland/sotweb/ui/app.js
+$(B)/gen/web_caps.json: $(SDF) tools/gen_webcaps.py
+	@mkdir -p $(dir $@)
+	$(Q)python3 tools/gen_webcaps.py $< $@
+$(O)/userland/sotweb/assets.o: userland/sotweb/assets.S $(WEB_UI) $(B)/gen/web_caps.json
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DWEB_INDEX_PATH='"userland/sotweb/ui/index.html"' -DWEB_CSS_PATH='"userland/sotweb/ui/app.css"' \
+	    -DWEB_JS_PATH='"userland/sotweb/ui/app.js"' -DWEB_CAPS_PATH='"$(B)/gen/web_caps.json"' -c -o $@ $<
+$(O)/userland/sotweb/%.o: CFLAGS += -Imercury/capsules
+$(B)/sot_web.elf: $(O)/userland/sotweb/sot_web.o $(O)/userland/sotweb/web_http.o $(O)/userland/sotweb/assets.o \
+                  $(O)/mercury/capsules/sha256.o $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) --gc-sections $(filter %.o,$^) $(LIBS) -o $@
 # La imagen de prueba del pánico: el mismo sistema, con un sotfs que al recibir `fs verify`
 # provoca un pánico del motor de sotDB. No es la imagen que se usa ni la que se distribuye.
 $(O)/core/sotfs/sotfs_pd_probe.o: core/sotfs/sotfs_pd.c
@@ -234,8 +248,8 @@ $(O)/lwip/%.o: $(LWIPDIR)/%.c drivers/net_stack/include/lwipopts.h
 $(O)/lwip/lib_sddf_lwip.o: $(SDDF)/network/lib_sddf_lwip/lib_sddf_lwip.c drivers/net_stack/include/lwipopts.h
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(TPCFLAGS) $(LWIP_INC) -c -o $@ $<
-$(O)/drivers/net_stack/net_stack.o: CFLAGS += $(LWIP_INC) -Wno-sign-compare
-$(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(O)/drivers/net_stack/persona.o $(LWIP_OBJ) $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
+$(O)/drivers/net_stack/net_stack.o $(O)/drivers/net_stack/web_lane.o: CFLAGS += $(LWIP_INC) -Wno-sign-compare
+$(B)/net_stack.elf: $(O)/drivers/net_stack/net_stack.o $(O)/drivers/net_stack/persona.o $(O)/drivers/net_stack/web_lane.o $(LWIP_OBJ) $(B)/libsddf_util_debug.a $(B)/cfg/.stamp
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 	$(call CFG,net_stack,net_client_config)
 	$(call CFG,net_stack,timer_client_config)
@@ -571,8 +585,9 @@ $(B)/gen/sdf_manifest.h: $(SDF) tools/gen_manifest.py
 	@mkdir -p $(dir $@)
 	$(Q)python3 tools/gen_manifest.py $< $@ sotsh_orch
 SOTSH_OBJ := $(O)/userland/sotsh/main.o $(O)/userland/sotsh/history.o $(O)/core/orch/orch.o $(O)/core/orch/image_load.o
+$(O)/userland/sotsh/main.o: CFLAGS += -Imercury/capsules
 $(SOTSH_OBJ): $(B)/gen/sdf_manifest.h
-$(B)/sotsh_orch.elf: $(SOTSH_OBJ) $(B)/libsddf_util_debug.a
+$(B)/sotsh_orch.elf: $(SOTSH_OBJ) $(O)/mercury/capsules/sha256.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 $(B)/loader.img: $(ELFS) $(SDF)
@@ -675,8 +690,8 @@ $(NANO)/obj/orch.o: core/orch/orch.c
 $(NANO)/obj/image_load.o: core/orch/image_load.c
 $(NANO_SOTSH_OBJ): $(NANO)/gen/sdf_manifest.h
 	@mkdir -p $(dir $@)
-	$(Q)$(CC) -I$(NANO)/gen $(CFLAGS) -c -o $@ $(filter %.c,$^)
-$(NANO)/sotsh_orch_nanovm.elf: $(NANO_SOTSH_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(CC) -I$(NANO)/gen -Imercury/capsules $(CFLAGS) -c -o $@ $(filter %.c,$^)
+$(NANO)/sotsh_orch_nanovm.elf: $(NANO_SOTSH_OBJ) $(O)/mercury/capsules/sha256.o $(B)/libsddf_util_debug.a
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 
 $(NANO)/serial_term.elf: $(O)/drivers/serial_term/serial_term.o $(B)/libsddf_util_debug.a
@@ -711,7 +726,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:58080-:8080,hostfwd=tcp:127.0.0.1:58081-:8081 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:58080-:8080,hostfwd=tcp:127.0.0.1:58081-:8081,hostfwd=tcp:127.0.0.1:59090-:9090 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
@@ -801,6 +816,14 @@ $(B)/guest/dnp3_fuzz.elf: tests/fuzz/dnp3_fuzz.c mercury/dnp3/dnp3_link.c mercur
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_fuzz.o tests/fuzz/dnp3_fuzz.c
 	$(Q)$(CC) $(GCFLAGS) -Imercury/dnp3 -Wall -c -o $(B)/guest/fuzz/dnp3_link.o mercury/dnp3/dnp3_link.c
 	$(Q)$(LD) -static -T $(GUEST)/link.ld $(B)/guest/fuzz/dnp3_fuzz.o $(B)/guest/fuzz/dnp3_link.o $(B)/guest/linux_libc.o $(B)/guest/crt0.o -o $@
+# sotWeb (v1.5): lo que sot_web acepta de la red. Las dos variables son para tests/web_mutants.py.
+WEB_HTTP_C ?= userland/sotweb/web_http.c
+WEB_HTTP_TEST ?= $(B)/host/web_http_test
+$(WEB_HTTP_TEST): tests/host/web_http_test.c $(WEB_HTTP_C) userland/sotweb/web_http.h core/ipc_contracts/include/sot/web.h
+	@mkdir -p $(dir $@)
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Iuserland/sotweb \
+	    -o $@ tests/host/web_http_test.c $(WEB_HTTP_C)
+
 # sotTrace (v1.3): juntar, numerar y encadenar. Las dos variables son para tests/trace_mutants.py.
 TRACE_C ?= core/sottrace/trace.c
 TRACE_TEST ?= $(B)/host/trace_test
@@ -906,7 +929,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(DAVE_HTTPD) $(B)/host/image_test $(B)/host/persona_test $(B)/host/trace_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(WEB_HTTP_TEST) $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(DAVE_HTTPD) $(B)/host/image_test $(B)/host/persona_test $(B)/host/trace_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).
@@ -928,16 +951,19 @@ verify-mutants: $(CONTRACT_H)
 	$(MAKE) --no-print-directory -C core/sotdb kani-mutants
 
 # Defectos plantados que necesitan armar otra imagen (v1.3): cada uno tiene que hacer fallar a la prueba que
-# dice cubrirlo. Unos 10 minutos: un arranque de QEMU por defecto. No es parte de `make test`.
+# dice cubrirlo. Una media hora: uno o dos arranques de QEMU por defecto. No es parte de `make test`.
 test-mutants: all nanovm host-tests
 	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/persona_mutants.py
 	SOTOS_ARCH=$(ARCH) python3 tests/net_stack_mutants.py
+	SOTOS_ARCH=$(ARCH) python3 tests/webapp_mutants.py
 
-# Estrés (v1.0): lo mismo que ya está en `make test`, muchas más veces. Unos 8 minutos.
+# Estrés (v1.0): lo mismo que ya está en `make test`, muchas más veces; y desde v1.5, el panel web bajo
+# maltrato por la red con un slot de producción mirando el reloj. Unos 12 minutos.
 stress: all nanovm host-tests
 	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/dnp3_fuzz.py 1000000 12
 	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/persist_two_boots.py
 	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/stress_restarts_qemu.py 12; rc=$$?; [ $$rc = 0 ] || [ $$rc = 77 ]
+	SOTOS_ARCH=$(ARCH) SOTOS_BUILD=$(B) python3 tests/stress_web_qemu.py 3000
 
 clean:
 	rm -rf $(B)

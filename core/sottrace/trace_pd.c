@@ -18,6 +18,7 @@
 #include <sot/ctl.h>
 #include <sot/ring.h>
 #include <sot/trace.h>
+#include <sot/web.h>
 #include "layout.h"
 #include "trace.h"
 
@@ -25,6 +26,7 @@
 uintptr_t gate_events_vaddr, shadow_events_vaddr, zcore_events_vaddr, orch_events_vaddr;
 uintptr_t fs_vaddr;             /* anillo hacia sotfs; 0 si el sistema no tiene disco */
 uintptr_t ctl_vaddr;
+uintptr_t tail_vaddr;           /* la página donde publica sus últimos registros (sot/web.h); 0 si el sistema no la tiene */
 
 #define CH_TICK 1
 #define CH_FS 2
@@ -37,12 +39,41 @@ static sot_ring_t to_fs;
 static sot_duplex_t shell;
 static sot_ctl_resp_t resp;
 static bool has_fs;
+static uint64_t wm_restarts, published;
+
+/* Deja en la página pública los registros nuevos. Un solo escritor (este PD) y un contador que es
+ * impar mientras se escribe: quien lee y lo ve impar, o distinto al terminar, vuelve a leer. */
+static void publish(void)
+{
+    sot_trace_tail_t *page = (sot_trace_tail_t *)tail_vaddr;
+    if (!page || published == trace.seq) return;
+    uint32_t odd = (page->seq + 1u) | 1u;
+    __atomic_store_n(&page->seq, odd, __ATOMIC_RELEASE);
+    page->magic = SOT_TRACE_TAIL_MAGIC;
+    /* Los que faltan, o todos los que hay en memoria si se acumularon más de una vuelta. */
+    uint64_t from = trace.seq - published > SOT_TRACE_TAIL_RECS ? trace.seq - SOT_TRACE_TAIL_RECS : published;
+    for (uint64_t n = from + 1; n <= trace.seq; n++) {
+        page->rec[(n - 1) % SOT_TRACE_TAIL_RECS] = trace.tail[(n - 1) % TRACE_TAIL];
+    }
+    page->last = trace.seq;
+    for (unsigned s = 0; s < SOT_TRACE_SOURCES; s++) {
+        page->lost[s] = trace.src[s].lost;
+    }
+    page->wm_restarts = wm_restarts;
+    __atomic_store_n(&page->seq, odd + 1u, __ATOMIC_RELEASE);
+    published = trace.seq;
+}
+_Static_assert(TRACE_TAIL == SOT_TRACE_TAIL_RECS, "la pagina publica guarda los mismos que la memoria de sot_trace");
 
 static void collect(void)
 {
     sot_trace_rec_t rec;
     bool sent = false;
     while ((!has_fs || sot_ring_space(&to_fs) >= ROOM) && trace_next(&trace, &rec)) {
+        if (rec.source == SOT_TRACE_ZCORE
+            && (rec.ev.kind == SOT_MEV_Z_WM_FAULT || rec.ev.kind == SOT_MEV_Z_WM_HANG || rec.ev.kind == SOT_MEV_Z_WM_RESTART)) {
+            wm_restarts++;
+        }
         if (has_fs) {
             sot_ring_put_rec(&to_fs, &rec, sizeof rec);
             sent = true;
@@ -51,6 +82,7 @@ static void collect(void)
     if (sent) {
         microkit_notify(CH_FS);
     }
+    publish();
 }
 
 /* ---- control ---- */

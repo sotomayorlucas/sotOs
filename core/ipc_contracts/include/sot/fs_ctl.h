@@ -26,7 +26,10 @@ enum {
     SOT_CTL_FS_CHUNK = 38,    /* arg[0] = índice. Sigue: nombre. Contesta el largo del blob (u32 LE) y ese trozo, en crudo */
     SOT_CTL_FS_EXPORT = 39,   /* arg[0] = n: el n-ésimo `.mrepro` más nuevo como paquete firmado (sot/export.h), en base64 */
     SOT_CTL_FS_TRACE = 40,    /* arg[0] = n: los últimos n registros de sotTrace (0: todos) como JSONL firmado, por el
-                               * serie de depuración. El formato está en tools/verify_forensic_bundle.py */
+                               * serie de depuración. El formato está en tools/verify_forensic_bundle.py.
+                               * arg[1] != 0 (v1.5): en vez del serie, por el anillo hacia sot_web (sot/web.h), y solo
+                               * los más nuevos que entren ahí */
+    SOT_CTL_FS_WEBTOKEN = 41, /* el token del operador para sotWeb de este arranque, como texto (v1.5) */
 };
 
 /* Lo que firma sotfs en un paquete de sotTrace, en este orden: este texto (con su 0 final), la

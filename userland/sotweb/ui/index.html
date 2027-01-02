@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>sotOs Clementina · panel del operador</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span class="logo">sotOs</span>
+    <span class="sub">Clementina · panel del operador</span>
+    <span id="board" class="chip"></span>
+  </div>
+  <form id="login" autocomplete="off">
+    <label for="token">token</label>
+    <input id="token" type="password" size="26" maxlength="24" spellcheck="false" placeholder="el de `web token` en sotsh">
+    <button type="submit">Entrar</button>
+    <span id="link" class="dot off" title="sin conexión"></span>
+  </form>
+</header>
+
+<p id="notice" class="notice">Pegá el token que muestra <code>web token</code> en la consola del operador (sotsh). Cambia en cada arranque.</p>
+
+<main id="panel" hidden>
+  <section>
+    <h2>Slots <small>cada uno es un dominio aislado detrás de la frontera</small></h2>
+    <div id="slots" class="cards"></div>
+  </section>
+
+  <section class="two">
+    <div>
+      <h2>Frontera <small>mercury_gate</small></h2>
+      <div class="row">
+        <span>perfil</span>
+        <span class="seg" id="profile">
+          <button data-arg="hardening">HARDENING</button>
+          <button data-arg="deception">DECEPTION</button>
+        </span>
+      </div>
+      <dl id="counters" class="counters"></dl>
+    </div>
+    <div>
+      <h2>Z Server <small>el escritorio</small></h2>
+      <dl id="zserver" class="counters"></dl>
+      <div class="row"><button id="zwm">Reiniciar z-wm</button>
+        <small>la política de ventanas se reinicia; la pantalla sigue con la última escena</small></div>
+      <h2>Este panel</h2>
+      <dl id="self" class="counters"></dl>
+    </div>
+  </section>
+
+  <section>
+    <h2>sotTrace <small>lo que pasó, en orden y encadenado</small></h2>
+    <div class="row filters">
+      <label>slot <select id="f-slot"><option value="">todos</option></select></label>
+      <label>fuente <select id="f-source"><option value="">todas</option><option>gate</option><option>shadow</option><option>z_core</option><option>orch</option></select></label>
+      <label>texto <input id="f-text" size="18" placeholder="tipo, hex o ascii"></label>
+      <span id="lost" class="chip"></span>
+      <span class="grow"></span>
+      <button id="bundle">Descargar paquete forense</button>
+    </div>
+    <div class="scroll">
+      <table id="feed">
+        <thead><tr><th>#</th><th>fuente</th><th>tipo</th><th>slot</th><th>conn</th><th>estado</th><th>largo</th><th>primeros bytes</th><th>cadena</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section>
+    <h2>Capacidades <small>generado del SDF con el que se armó este sistema</small></h2>
+    <div class="row">
+      <label>dominio <select id="pd"></select></label>
+      <span id="pd-info" class="chip"></span>
+    </div>
+    <div class="caps">
+      <div>
+        <h3>Memoria que mapea</h3>
+        <table id="maps"><thead><tr><th>región</th><th>permisos</th><th>tamaño</th><th>quién más</th></tr></thead><tbody></tbody></table>
+      </div>
+      <div>
+        <h3>Canales</h3>
+        <table id="chans"><thead><tr><th>id</th><th>par</th></tr></thead><tbody></tbody></table>
+        <p class="hint">Un dominio solo puede tocar lo que figura acá. <b class="w">rw</b> es que puede escribir;
+        en <b>quién más</b>, el que escribe va marcado.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="toast" class="toast" hidden></div>
+<footer>Servido por <code>sot_web</code>, un dominio aislado de seL4. Sin CDN, sin cookies. El tráfico va en claro: solo en una red de administración.</footer>
+<script src="/app.js"></script>
+</body>
+</html>

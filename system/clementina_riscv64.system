@@ -198,6 +198,22 @@
   <memory_region name="mr_trace_orch_events"  size="0x8000" />
   <memory_region name="mr_trace_fs"     size="0x7000" />
   <memory_region name="mr_trace_fs_ack" size="0x1000" />
+  <!-- sotWeb (v1.5, sot/web.h): el panel web del operador. Cada región tiene un solo escritor:
+         mr_stream_net_web_*  el puerto de gestión, entre net_stack y sot_web (sot/stream.h)
+         mr_web_req           lo que sot_web le PIDE a sotsh_orch: números de una lista cerrada
+         mr_web_state         lo que sotsh_orch le publica: el hash del token y qué atendió
+         mr_web_bundle        el paquete forense, de sotfs a sot_web
+         mr_trace_tail        los últimos registros de sotTrace, que sot_trace publica -->
+  <memory_region name="mr_stream_net_web_a2b" size="0x7000" />
+  <memory_region name="mr_stream_net_web_a2b_ack" size="0x1000" />
+  <memory_region name="mr_stream_net_web_b2a" size="0x7000" />
+  <memory_region name="mr_stream_net_web_b2a_ack" size="0x1000" />
+  <memory_region name="mr_web_req"        size="0x1000" />
+  <memory_region name="mr_web_req_ack"    size="0x1000" />
+  <memory_region name="mr_web_state"      size="0x1000" />
+  <memory_region name="mr_web_bundle"     size="0xFF000" />
+  <memory_region name="mr_web_bundle_ack" size="0x1000" />
+  <memory_region name="mr_trace_tail"     size="0x4000" />
   <memory_region name="mr_ctl_shell_trace_a2b" size="0x3000" />
   <memory_region name="mr_ctl_shell_trace_a2b_ack" size="0x1000" />
   <memory_region name="mr_ctl_shell_trace_b2a" size="0x3000" />
@@ -327,6 +343,10 @@
     <map mr="mr_stream_net_gate_a2b_ack" vaddr="0x43007000" perms="r" />
     <map mr="mr_stream_net_gate_b2a" vaddr="0x43008000" perms="r" />
     <map mr="mr_stream_net_gate_b2a_ack" vaddr="0x4300f000" perms="rw" />
+    <map mr="mr_stream_net_web_a2b" vaddr="0x43100000" perms="rw" setvar_vaddr="web_vaddr" />
+    <map mr="mr_stream_net_web_a2b_ack" vaddr="0x43107000" perms="r" />
+    <map mr="mr_stream_net_web_b2a" vaddr="0x43108000" perms="r" />
+    <map mr="mr_stream_net_web_b2a_ack" vaddr="0x4310f000" perms="rw" />
   </protection_domain>
 
   <!-- MERCURY. Único PD que une la red con los slots. Tiene un par de anillos y un canal
@@ -610,12 +630,35 @@
     <map mr="mr_ctl_shell_fs_a2b_ack" vaddr="0x40013000" perms="rw" />
     <map mr="mr_ctl_shell_fs_b2a" vaddr="0x40014000" perms="rw" />
     <map mr="mr_ctl_shell_fs_b2a_ack" vaddr="0x40017000" perms="r" />
+    <map mr="mr_web_bundle"     vaddr="0x41000000" perms="rw" setvar_vaddr="web_vaddr" />
+    <map mr="mr_web_bundle_ack" vaddr="0x410ff000" perms="r" />
   </protection_domain>
 
   <!-- sotTrace (v1.3): junta en un solo registro, numerado y encadenado, lo que anotan la
        frontera, Shadow Twin, z_core y sotsh_orch. Solo lee: no tiene canal hacia ninguna de sus
        fuentes, ni red, ni pantalla, ni teclado (tests/check_sdf.py, I23). Lo despierta su tic,
        diez veces por segundo, que es el mismo programa que el del watchdog de Shadow Twin. -->
+  <!-- sotWeb: el panel web del operador (userland/sotweb, v1.5). Es el único PD del plano del
+       operador que atiende a la red, y por eso es el que menos puede: LEE el estado de la frontera,
+       los últimos registros de sotTrace y lo que sotsh_orch le publica, y le PIDE a sotsh_orch una
+       de una lista cerrada de acciones. No comparte nada con mercury_gate, con ningún slot, con
+       Shadow Twin ni con el escritorio, y no tiene dispositivo ni interrupción. Tiene menos
+       prioridad que todos los PDs con los que habla. tests/check_sdf.py lo comprueba (I24). -->
+  <protection_domain name="sot_web" priority="150" budget="2000" period="10000" stack_size="0x4000">
+    <program_image path="sot_web.elf" />
+    <map mr="mr_stream_net_web_a2b" vaddr="0x40000000" perms="r" setvar_vaddr="net_vaddr" />
+    <map mr="mr_stream_net_web_a2b_ack" vaddr="0x40007000" perms="rw" />
+    <map mr="mr_stream_net_web_b2a" vaddr="0x40008000" perms="rw" />
+    <map mr="mr_stream_net_web_b2a_ack" vaddr="0x4000f000" perms="r" />
+    <map mr="mr_merc_status" vaddr="0x40020000" perms="r" setvar_vaddr="status_vaddr" />
+    <map mr="mr_trace_tail"  vaddr="0x40030000" perms="r" setvar_vaddr="tail_vaddr" />
+    <map mr="mr_web_state"   vaddr="0x40040000" perms="r" setvar_vaddr="state_vaddr" />
+    <map mr="mr_web_req"     vaddr="0x40050000" perms="rw" setvar_vaddr="req_vaddr" />
+    <map mr="mr_web_req_ack" vaddr="0x40051000" perms="r" />
+    <map mr="mr_web_bundle"     vaddr="0x40100000" perms="r" setvar_vaddr="bundle_vaddr" />
+    <map mr="mr_web_bundle_ack" vaddr="0x401ff000" perms="rw" />
+  </protection_domain>
+
   <protection_domain name="sot_trace" priority="185" budget="1000" period="10000">
     <program_image path="sot_trace.elf" />
     <map mr="mr_merc_events"        vaddr="0x40000000" perms="r" setvar_vaddr="gate_events_vaddr" />
@@ -628,6 +671,7 @@
     <map mr="mr_ctl_shell_trace_a2b_ack" vaddr="0x40053000" perms="rw" />
     <map mr="mr_ctl_shell_trace_b2a" vaddr="0x40054000" perms="rw" />
     <map mr="mr_ctl_shell_trace_b2a_ack" vaddr="0x40057000" perms="r" />
+    <map mr="mr_trace_tail" vaddr="0x40060000" perms="rw" setvar_vaddr="tail_vaddr" />
   </protection_domain>
   <protection_domain name="trace_tick" priority="186" budget="500" period="100000">
     <program_image path="shadow_tick.elf" />
@@ -791,6 +835,9 @@
     <map mr="mr_ctl_shell_trace_b2a" vaddr="0x400b4000" perms="r" />
     <map mr="mr_ctl_shell_trace_b2a_ack" vaddr="0x400b7000" perms="rw" />
     <map mr="mr_trace_orch_events" vaddr="0x400c0000" perms="rw" setvar_vaddr="trace_events_vaddr" />
+    <map mr="mr_web_req"     vaddr="0x40f00000" perms="r"  setvar_vaddr="web_req_vaddr" />
+    <map mr="mr_web_req_ack" vaddr="0x40f01000" perms="rw" />
+    <map mr="mr_web_state"   vaddr="0x40f10000" perms="rw" setvar_vaddr="web_state_vaddr" />
   </protection_domain>
 
   <!-- Emulador de terminal: bytes con sotsh_orch, ventana con el compositor, nada más. -->
@@ -979,6 +1026,25 @@
   <channel>
     <end pd="lucas_slot_5" id="3" />
     <end pd="sotsh_orch" id="12" />
+  </channel>
+  <!-- sotWeb: el puerto de gestión (net_stack), los pedidos al operador (sotsh_orch) y el aviso de
+       sotfs de que el paquete forense ya está en su anillo. Y el aviso de sotsh_orch a z_core para
+       reiniciar z_wm: una notificación, sin memoria en común. -->
+  <channel>
+    <end pd="net_stack" id="4" />
+    <end pd="sot_web"   id="1" />
+  </channel>
+  <channel>
+    <end pd="sot_web"    id="2" />
+    <end pd="sotsh_orch" id="14" />
+  </channel>
+  <channel>
+    <end pd="sotfs"   id="5" />
+    <end pd="sot_web" id="3" />
+  </channel>
+  <channel>
+    <end pd="sotsh_orch" id="15" />
+    <end pd="z_core"     id="7" />
   </channel>
   <!-- sotTrace: su tic, el aviso a sotfs de que hay registros para guardar, y el control desde sotsh. -->
   <channel>

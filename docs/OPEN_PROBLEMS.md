@@ -501,3 +501,32 @@ trata "esta respuesta contesta a aquel pedido" como una clave opaca que
 calcula cada protocolo. Y una de método: el reensamblado se puede poner antes
 del reconocedor, como se hizo con los CRC, pero entonces vuelve a ser código
 escrito a mano en el camino de un mensaje, que es lo que P-02 quiere achicar.
+
+## P-14 · Un panel de administración que no viaje en claro (abierto en v1.5)
+
+sotWeb ([userland/sotweb/](../userland/sotweb/README.md)) pone al operador en un
+navegador sin darle autoridad al PD que atiende a la red: `sot_web` lee estado y
+manda doce bytes con un número de acción, y la orden la arma `sotsh_orch`. Eso
+resuelve quién puede qué **adentro** del sistema. Lo que sigue abierto es lo que
+pasa entre el navegador y el puerto:
+
+- **TLS.** El token viaja en claro. Ponerle TLS al panel es meter una
+  implementación entera (un intercambio de claves, un cifrado autenticado,
+  X.509 o una clave fijada) en el único PD del operador que lee bytes de la red.
+  Las opciones que se ven: un PD aparte que termine TLS y le pase a `sot_web`
+  el mismo HTTP estricto de hoy, de modo que un error en TLS no alcance ni el
+  estado; o no hacerlo en el sistema y exigir un túnel. Ninguna está hecha.
+- **Una red de gestión.** El panel atiende en la dirección de producción. Con
+  una segunda interfaz (otra placa, otro `net_stack`) la red de los slots no lo
+  vería. Hoy hay una sola placa y un solo `net_stack`, que además comparte su
+  presupuesto de CPU entre los slots y el panel.
+- **Quién es el operador.** Un token por arranque, igual para todos. No hay
+  usuarios, ni una acción que requiera dos personas, ni manera de darle a
+  alguien "mirar" sin "tocar".
+- **Probar la página en más de un navegador.** `tests/webapp_browser.py` la
+  abre en un Chrome sin cabeza y hace lo que haría el operador. Es un solo
+  motor, y la prueba se omite donde no está instalado (el contenedor de
+  armado no lo trae).
+- **Verificar el parser.** `web_http.c` tiene pruebas, fuzz y defectos
+  plantados, y no verificación acotada, que la etapa HTTP de los slots sí tiene
+  desde v1.4.

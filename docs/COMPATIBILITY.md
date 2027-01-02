@@ -35,7 +35,8 @@ Las reglas de la serie 1.x:
   auditada contra los binarios. LucAs sigue en 17 llamadas. Un programa que
   necesita más que eso va a sotHyper.
 
-Lo que **no** está congelado: los nombres y la cantidad de PDs, la topología del
+Lo que **no** está congelado: las rutas, el JSON y la página de sotWeb (v1.5;
+lo congelado del panel es `sot/web.h`, lo que se dicen los PDs entre sí); los nombres y la cantidad de PDs, la topología del
 SDF, los textos que contesta `sotsh`, lo que se imprime por el serie, y las
 cabeceras que no están en `sot/`. El formato de la bitácora de sotFS (versión 2)
 está versionado y un disco con otra se rechaza sin tocarlo, pero no se promete.
@@ -55,6 +56,7 @@ Las dos se probaron **solo en QEMU** (11.1.4). No se probó ninguna placa real.
 | Slot 5 · HTTP/1.1 · LucAs con un servidor propio (desde 1.3) | sí | sí |
 | Slot 6 · HTTP/1.1 · dAVE con `httpd.exe` y gemelo de Shadow Twin (desde 1.4) | sí | **no** |
 | sotTrace y el paquete forense (desde 1.3) | sí | sí |
+| sotWeb, el panel web del operador (desde 1.5) | sí | sí, sin las acciones sobre slots que esa placa no tiene |
 | Programas gráficos de Linux en el escritorio | sí, por el slot 1 | **no** |
 | Cargar un programa firmado desde sotDB | slots 3 y 4 | slot 3 |
 | Evidencia firmada | sí | sí |

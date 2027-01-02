@@ -41,3 +41,5 @@ int orch_poll(orch_peer_t *p, sot_ctl_resp_t *r);
 /* Deja anotado para sotTrace (sot/trace.h) algo que este PD hizo o supo de un slot:
  * SOT_MEV_SLOT_START, _STOP o _STATE. No hace nada si el SDF no tiene ese registro. */
 void orch_trace(uint8_t kind, uint8_t slot, uint16_t status);
+/* Lo mismo, con un número más (lo que sotWeb pidió, v1.5). */
+void orch_trace_arg(uint8_t kind, uint8_t slot, uint16_t status, uint32_t arg);

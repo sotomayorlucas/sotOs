@@ -20,6 +20,7 @@
 | **v1.2** | Perfiles: producción sin maquillaje, realismo solo en los slots señuelo | hecha, con lo que quedó afuera anotado abajo |
 | **v1.3** | sotTrace, una dirección por señuelo y HTTP/1.1 estricto | hecha, con lo que quedó afuera anotado abajo |
 | **v1.4** | Programas de verdad: la nanoVM como puesto desechable, Z Server v2 y un servicio de Windows sobre dAVE | hecha, con lo que quedó afuera anotado abajo |
+| **v1.5** | sotWeb: el operador en un navegador, sin darle autoridad al PD que atiende a la red | hecha, con lo que quedó afuera anotado abajo |
 
 ## Qué contiene cada una
 
@@ -337,6 +338,38 @@ estático); y la biblioteca de C de Microsoft. Lo que quedó afuera **porque no
 se hizo**: un gemelo para el slot HTTP de LucAs (el 5), minimizar y maximizar
 ventanas, y que `sotsh` acepte otro pedido mientras espera la respuesta de un
 slot.
+
+**v1.5 · sotWeb.** Que lo que el operador ve y hace en su consola se pueda ver
+y hacer desde un navegador, sin que el programa que atiende a la red tenga
+autoridad sobre nada.
+
+Lo que entró (v1.5.0):
+
+- **El panel.** Una página (tres archivos dentro del ELF, cero CDN) servida por
+  un PD nuevo, `sot_web`: el mapa de slots en vivo, los contadores de la
+  frontera, el estado de Z Server, los registros de sotTrace con filtros, y un
+  inspector de capacidades generado del SDF real.
+- **Cinco acciones de un clic**, que no ejecuta el panel: atenuar un slot,
+  cambiar el perfil, `slot N reset`, reiniciar `z_wm` y bajar el paquete
+  forense. El panel manda un número; la orden la arma, la muestra y la anota
+  `sotsh_orch`.
+- **Cerrado hasta que el operador lo abre.** El token sale de `sotfs`, cambia
+  en cada arranque y se ve solo en `sotsh` (`web token`). `web off` lo cierra.
+- **Un puerto de gestión con cupo propio** en `net_stack`, y `zwm restart`
+  también en `sotsh`.
+- **Comprobado:** una invariante nueva en `check_sdf.py` (I24) con 16 defectos
+  plantados; el parser con un millón de pedidos rotos y 23 defectos; la prueba
+  por la red con 86 comprobaciones en las dos arquitecturas y 18 defectos más;
+  y la página, en un Chrome sin cabeza, con 35.
+
+Está en la sección 3.19 de [ARCHITECTURE.md](ARCHITECTURE.md); lo que cambia en
+lo que hay que creer, en la 5; y sus límites, en la 6. Lo que quedó afuera **a
+propósito**: TLS (sería meter una biblioteca de criptografía entera en el PD
+que lee la red, o escribir una), usuarios y permisos, y cualquier acción que
+no estuviera ya en la consola. Lo que quedó afuera **porque no se hizo**: una
+interfaz de red de gestión separada de la de producción, límite de intentos,
+probar la página en más de un navegador, y verificación acotada del parser del
+panel.
 
 **Lo que sigue después de 1.0**, sin fecha y en el orden en que más cambiaría lo que
 se puede afirmar:

@@ -55,6 +55,8 @@ run "slots senuelo: la huella de red de cada perfil, la demora de sus respuestas
 run "slots senuelo: 18 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/persona_mutants.py
 run "sotTrace: numerar, encadenar, atender a las fuentes por turno y decir lo que se pierde (host)" $B/host/trace_test
 run "sotTrace: 16 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/trace_mutants.py
+run "sotWeb: lo que el panel acepta de la red (HTTP estricto y la lista cerrada de acciones), y un millon de pedidos rotos (host)" $B/host/web_http_test
+run "sotWeb: 23 defectos plantados en esa logica, que la prueba anterior tiene que ver" python3 tests/web_mutants.py
 run "compositor: clics, arrastre, buffers y marcos; desde v1.4 repartos del mosaico y tamaño (host)" $B/host/compositor_test
 run "Z Server v2: 27 defectos plantados en el mosaico y el tamaño, que las dos pruebas anteriores tienen que ver" python3 tests/zwm_mutants.py
 run "cargador de invitados (host)" $B/host/loader_test $B/guest/modbus_server.elf
@@ -87,6 +89,8 @@ run "la huella de red vista desde el cable, en QEMU: produccion sale tal cual, l
 run "HTTP/1.1 estricto en QEMU: el slot 5 detras de la frontera; lo ambiguo no llega, solo lectura en vivo, señuelos en deception y lo que manda el atacante, guardado y firmado" python3 tests/http_qemu.py
 run "un servicio de Windows detras de la frontera, en QEMU: httpd.exe sobre dAVE en el slot 6; datos, reubicaciones, argumentos y entorno; solo lectura en vivo; Shadow Twin con su gemelo dAVE" skippable python3 tests/dave_http_qemu.py
 run "sotTrace en QEMU: eventos de las cuatro fuentes, el paquete forense firmado, su verificacion afuera, siete falsificaciones y un segundo arranque" python3 tests/trace_qemu.py
+run "sotWeb en QEMU: el panel del operador por la red; cerrado hasta `web token`, nada sin token, cada accion de la lista y ninguna otra, el paquete forense bajado y verificado, cupo propio, y otro arranque" python3 tests/webapp_qemu.py
+run "sotWeb en un navegador de verdad (Chrome sin cabeza) contra el sistema en QEMU: entrar con el token, los clics, los filtros, las capacidades, bajar el paquete, y bytes de un atacante que no se ejecutan" skippable python3 tests/webapp_browser.py
 run "persistencia en QEMU: los .mrepro de Shadow Twin en sotDB sobreviven a un reinicio con el mismo disco; fs snapshot y fs verify; watchdog del gemelo; bitacora dañada" python3 tests/persist_two_boots.py
 run "evidencia firmada que sale de la maquina y programas firmados que entran por sotDB, en QEMU; y el disco vuelto atras" python3 tests/evidence_qemu.py
 run "slot comprometido en QEMU: un PD hostil con las capacidades del slot 2 contra la frontera, el compositor y sotsh; los demas slots siguen" python3 tests/hostile_slot_qemu.py
