@@ -117,7 +117,9 @@ def first_boot():
         check('y todavia no vencio: el plazo es tiempo que pasa, no un contador que se fuerza',
               'alerta TIMEOUT' not in serial or time.time() - started > WATCHDOG_SECONDS, time.time() - started)
         try:
-            q.wait_serial('alerta TIMEOUT', 40, split_ok=True)
+            # Sin split_ok: acá se mide CUÁNDO aparece. El patrón que tolera un renglón partido acepta
+            # "alerta " de la alerta anterior y "TIMEOUT" de otro renglón, y daría el plazo por vencido antes.
+            q.wait_serial('alerta TIMEOUT', 40)
         except TimeoutError:
             pass
         elapsed = time.time() - started
