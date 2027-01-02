@@ -659,11 +659,13 @@ static void test_server_versions(void)
         request(&d, 60, WL_SEAT_GET_POINTER, 1, 62);
         wls_pointer_enter(&d.server, 0, 1, 1);
         CHECK(drain_events(&d, 62, WL_POINTER_EV_FRAME) == CASES[i].frame, "wl_pointer.frame solo desde la 5");
+        desk_close(&d);
     }
     desk_t d;
     connect_with_pool(&d, SHM);
     bind_version(&d, SOT_WL_G_SEAT, "wl_seat", 6, 60);
     CHECK(d.server.dead, "una version que no se anuncio detiene al cliente");
+    desk_close(&d);
 }
 
 static void test_server_input_and_reset(void)

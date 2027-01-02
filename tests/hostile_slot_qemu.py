@@ -170,7 +170,7 @@ def z_server(q, tmp, neighbours):
     q.wait_serial('hostil: termino de mentir', 20, start=start, split_ok=True)
     time.sleep(1)
     check('nueve descripciones que harian leer fuera de su region, y dos mil cambiando mientras avisa: z-core las rechaza y lo dice',
-          'describio un buffer que no vale' in q.serial()[start:], q.serial()[start:][-300:])
+          said_after(q, start, r'describio un buffer que no vale', 10) is not None, q.serial()[start:][-300:])
     check('y cuando vuelve a decir la verdad, su ventana se ve: z-core no quedo roto ni la castigo',
           pixel(q, *SLOT2_CONTENT, tmp) == OWN_COLOR and near(pixel(q, *SLOT2_FRAME, tmp), AMBER), pixel(q, *SLOT2_CONTENT, tmp))
     neighbours.intact('con descripciones de superficie falsas')

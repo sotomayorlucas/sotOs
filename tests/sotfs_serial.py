@@ -17,10 +17,10 @@ import sys
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from qemu_harness import Qemu, lines_of
+from qemu_harness import SLOW, Qemu, lines_of
 
 MOUNT_LINE = re.compile(r'sotfs: montado \(#(\d+)\)(, disco en blanco formateado)?: (\d+) registros de bitacora verificados '
-                        r'con CRC64 \((\d+) eventos\)(; habia un resto sin verificar al final)?')
+                        r'con CRC64 \((\d+) eventos\)(; habia un resto sin verificar al final)?(?![^\r\n])')
 DB_LINE = re.compile(r'sotfs: sotDB (abierta(?:, CORRUPTA[^:]*)?)(, zona en blanco formateada)?: generacion (\d+), (\d+) claves '
                      r'\((\d+) mrepro, (\d+) blobs\), raiz ([0-9a-f]{64})(?![^\r\n])')
 MREPRO_LINE = re.compile(r'sotfs: mrepro #(\d+) slot=(\d+) tap=(\d+) (\S+) contrato=E_(\w+)@(\d+) gemelo=(\S+) '
@@ -102,7 +102,7 @@ def mended(pattern, text, around=700):
 def said(q, pattern, timeout=20, start=0):
     """La primera vez que sotfs dijo algo con esa forma desde `start`, o None. Le da tiempo a
     que la línea termine de salir, y la rearma si la de otro PD la partió en el serie."""
-    deadline = time.time() + timeout
+    deadline = time.time() + timeout * SLOW
     while True:
         text = q.serial()[start:]
         m = pattern.search(text) or pattern.search(lines_of(text, 'sotfs: ')) or mended(pattern, text)
