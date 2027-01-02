@@ -181,8 +181,15 @@ def load(q, slot, name, expect):
     """`slot <n> load <blob>`: lo que dijo el slot por el serie, o None."""
     import re
     start = len(q.serial())
+    pattern = re.compile('slot%d: imagen de sotDB %s' % (slot, expect))
     q.type('slot %d load %s\n' % (slot, name))
-    return said(q, re.compile('slot%d: imagen de sotDB %s' % (slot, expect)), timeout=15 if expect else 6, start=start)
+    m = said(q, pattern, timeout=15 if expect else 6, start=start)
+    if m is None and expect:
+        # sotsh toma de a un pedido: si todavía esperaba la respuesta del anterior, lo tipeado se pierde
+        # (ARCHITECTURE.md, sección 6). Se vuelve a pedir una vez; cargar dos veces no cambia el resultado.
+        q.type('slot %d load %s\n' % (slot, name))
+        m = said(q, pattern, timeout=20, start=start)
+    return m
 
 
 def second_boot():

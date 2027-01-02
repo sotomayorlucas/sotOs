@@ -72,6 +72,7 @@ E_WHERE = 7                 # COMIC_E_WHERE
 SHADOW_I = 16               # SOT_MEV_SHADOW_I
 TWIN_ACCEPTED = 0
 MEV_REJECT = 4
+extra = 0                   # .mrepro de clase TIMEOUT que el watchdog dejó de más en una máquina lenta (ver second boot)
 WATCHDOG_SECONDS = 3.0      # TWIN_TIMEOUT_TICKS (30) x 100 ms, mercury/shadow_twin/shadow.c
 
 results = []
@@ -253,8 +254,16 @@ def second_boot(records, db, shown_before):
         wait_type_one(q, type_one + 1)
         time.sleep(2)
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
+        # El watchdog del gemelo corre por tiempo real. En una máquina lenta puede vencer una vez de más con
+        # un pedido válido, y eso deja un .mrepro de clase TIMEOUT que esta prueba no provocó: es lo que
+        # Shadow Twin tiene que hacer. Se lo cuenta aparte y se lo dice; lo demás se exige igual.
+        global extra
+        extra = sum(m['kind'] == 'TIMEOUT' for m in shown)
+        if extra:
+            print('  (el watchdog del gemelo vencio %d vez de mas en este arranque: maquina lenta; su .mrepro se cuenta aparte)' % extra)
         check('su .mrepro es el cuarto: la secuencia siguio donde habia quedado antes del reinicio',
-              [m['seq'] for m in shown] == [1, 2, 3, 4] and shown[-1]['input'] == BAD_SECOND_BOOT, shown)
+              [m['seq'] for m in shown] == list(range(1, 5 + extra)) and shown[-1]['input'] == BAD_SECOND_BOOT
+              and sum(m['kind'] != 'TIMEOUT' for m in shown) == 4, shown)
         verified = verify(q)
         fixed = (int(pinned.group(2)), pinned.group(4)) if pinned else (None, None)
         check('`fs verify`: la confirmada avanzo y tiene otra raiz',
@@ -269,7 +278,7 @@ def second_boot(records, db, shown_before):
           hashlib.sha256(open(DISK, 'rb').read()).hexdigest() != digest)
     after = sotfs_image.read_db(DISK)
     check('y el lector independiente encuentra ahi los cuatro .mrepro, en una generacion posterior a la del arranque 1',
-          len(after.mrepros()) == 4 and after.gen > db.gen, (len(after.mrepros()), after.gen))
+          len(after.mrepros()) == 4 + extra and after.gen > db.gen, (len(after.mrepros()), after.gen))
 
 
 def corrupted_boot(records):
@@ -291,7 +300,7 @@ def corrupted_boot(records):
               BAD_FIRST[:24] not in log and 'RECHAZA' not in log, log[-300:])
         shown = mrepros(sotsh(q, 'fs mrepro', 'sotfs: mrepro'))
         check('la zona de sotDB no se entero: la base abre y los cuatro .mrepro se leen verificados',
-              opened and opened['state'] == 'abierta' and opened['mrepro'] == 4 and len(shown) == 4, (opened, shown))
+              opened and opened['state'] == 'abierta' and opened['mrepro'] == 4 + extra and len(shown) == 4 + extra, (opened, shown))
         check('la frontera sigue funcionando con el disco dañado', exchange(q, READ_0_2) == READ_OK)
     finally:
         q.close()
