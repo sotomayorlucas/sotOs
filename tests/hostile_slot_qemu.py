@@ -41,7 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import dnp3_frames
 from desktop_apps_qemu import Shot
-from qemu_harness import Qemu, lines_of
+from qemu_harness import Qemu, lines_of, without_others
 from sotfs_serial import mended
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'tools'))
 import verify_forensic_bundle as forensic
@@ -157,7 +157,8 @@ def said_after(q, start, pattern, timeout=15):
     # El renglón puede haber salido partido por el de otro proceso (una alerta de Shadow Twin, un aviso
     # del kernel): se saca lo ajeno y se busca de nuevo. No inventa nada; si no alcanza, no hay renglón.
     text = forensic.KERNEL_NOTICE.sub('', q.serial()[start:].replace('\r', ''))
-    return re.search(pattern, text) or mended(re.compile(pattern), text)
+    return (re.search(pattern, text) or mended(re.compile(pattern), text)
+            or re.search(pattern, without_others(text, 'hostil')) or re.search(pattern, without_others(text, 'z_core')))
 
 
 def z_server(q, tmp, neighbours):
@@ -170,7 +171,7 @@ def z_server(q, tmp, neighbours):
     q.wait_serial('hostil: termino de mentir', 20, start=start, split_ok=True)
     time.sleep(1)
     check('nueve descripciones que harian leer fuera de su region, y dos mil cambiando mientras avisa: z-core las rechaza y lo dice',
-          'describio un buffer que no vale' in q.serial()[start:], q.serial()[start:][-300:])
+          said_after(q, start, r'describio un buffer que no vale', 10) is not None, q.serial()[start:][-300:])
     check('y cuando vuelve a decir la verdad, su ventana se ve: z-core no quedo roto ni la castigo',
           pixel(q, *SLOT2_CONTENT, tmp) == OWN_COLOR and near(pixel(q, *SLOT2_FRAME, tmp), AMBER), pixel(q, *SLOT2_CONTENT, tmp))
     neighbours.intact('con descripciones de superficie falsas')
@@ -268,13 +269,47 @@ def z_server(q, tmp, neighbours):
     time.sleep(1.0)
     records, seal = forensic.parse(q.serial()[start:])
     bad = forensic.judge(records, seal, read_key(KEY))[0] if seal else ['no salio el paquete']
-    if bad and os.environ.get('SOTOS_KEEP'):
-        with open(os.environ['SOTOS_KEEP'], 'w', encoding='utf-8') as f:
+    if bad:                                              # para poder mirar después qué llegó por el serie
+        kept = os.path.join(board.BUILD, 'test', 'paquete-que-no-valio.txt')
+        os.makedirs(os.path.dirname(kept), exist_ok=True)
+        with open(kept, 'w', encoding='utf-8') as f:
             f.write(q.serial()[start:])
+        print('       (el serie de ese paquete quedo en %s)' % kept)
     check('el paquete forense de todo el ataque sale y vale: firma y cadena', not bad and len(records) > 20, (bad, len(records)))
     kinds = [(forensic.SOURCES[r['src']], bytes.fromhex(r['ev'])[8]) for r in records]
     for kind, what in ((32, 'la captura que recibio un senuelo'), (35, 'el pegado que z-core bloqueo'), (36, 'el que el operador autorizo')):
         check('sotTrace registro ' + what, ('z_core', kind) in kinds, sorted(set(kinds)))
+
+    # v1.4 (Z Server v2): el cuadro señuelo no depende de dónde esté cada ventana. Con el mosaico
+    # en cada reparto, y con la terminal del operador agrandada y fuera del mosaico, lo que recibe el
+    # slot sigue sin tener un píxel del operador.
+    print('contra Z Server v2: la captura, con el escritorio reacomodado')
+    def capture_is_clean(what):
+        start = len(q.serial())
+        a, r = one(q, CAPTURE)
+        a.close()
+        got = said_after(q, start, r'hostil: captura (\d+)x(\d+) operador=(\d+) propios=(\d+) fondo=(\d+) muestras=([0-9a-f,]+) fin')
+        # Su propia ventana no se cuenta acá: el programa hostil no se redibuja cuando le cambian el
+        # tamaño, y lo que importa es lo ajeno.
+        check('%s: el slot recibe un cuadro entero, sin un pixel del marco del operador' % what,
+              got is not None and (got.group(1), got.group(2)) == ('1280', '800') and got.group(3) == '0' and int(got.group(5)) > 100000,
+              got and got.groups()[:5])
+    q.key('meta_l', 'esc')
+    time.sleep(0.5)
+    for layout in ('en columnas', 'en grilla'):
+        q.key('meta_l', 'l')
+        time.sleep(1.0)
+        capture_is_clean(layout)
+    q.key('meta_l', 'l')                             # de vuelta al reparto de arranque
+    time.sleep(0.6)
+    for _ in range(3):
+        q.key('meta_l', 'shift', 'right')            # la terminal del operador sale del mosaico y tapa a las demas
+        time.sleep(0.3)
+    time.sleep(0.8)
+    capture_is_clean('con la terminal del operador agrandada sobre las otras ventanas')
+    q.key('meta_l', 't')                             # y vuelve a su lugar
+    time.sleep(0.8)
+    neighbours.intact('con el escritorio reacomodado')
 
 
 def run(q, tmp):

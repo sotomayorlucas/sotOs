@@ -106,7 +106,12 @@ sección 3.18), sin ventana ni gemelo, en las dos arquitecturas. Y **sotTrace**
 `mercury_gate`, `mercury_shadow`, `z_core` y `sotsh_orch` y le manda un registro
 único a `sotfs`, y `trace_tick`, el tic que lo despierta.
 
-39 PDs y una máquina virtual (36 y ninguna en RISC-V). De terceros y sin modificar: `timer_driver`,
+Desde v1.4, otros cuatro, solo en aarch64. **Slot 6**, `dave_slot_6` +
+`sotbox_6`: un micro-servicio HTTP de Windows sobre dAVE (por `:8081`, sección
+3.12), y su gemelo de Shadow Twin, `twin_slot_6` + `twinbox_6`, que es otro dAVE
+con el mismo ejecutable.
+
+43 PDs y una máquina virtual (36 y ninguna en RISC-V). De terceros y sin modificar: `timer_driver`,
 `virtio_net_drv`, `net_virt_rx`, `net_virt_tx`, `net_copy`, `virtio_gpu_drv` y
 `virtio_blk_drv` (sDDF 0.7.0), lwIP dentro de `net_stack` y otra vez dentro de
 `sothyper_vmm_0`, libvmm dentro de `sothyper_vmm_0`, el kernel Linux y el
@@ -122,7 +127,7 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
    Uno es hijo de `lucas_slot_0`, la otra es la VM de `sothyper_vmm_0`; su
    única memoria es la propia y no tienen canales.
 2. **Entre `net_stack` y un slot no hay flecha.** Solo se llega pasando por
-   `mercury_gate`. Vale para los seis slots y para lo que tienen adentro.
+   `mercury_gate`. Vale para los siete slots y para lo que tienen adentro.
 3. **Entre dos slots no hay flecha.** Ningún par comparte una región ni un
    canal. Lo único que tienen en común son los tres PDs que los gobiernan o
    los muestran: `mercury_gate`, `sotsh_orch` y el compositor.
@@ -151,7 +156,7 @@ Cosas para mirar en el dibujo, porque son las que sostienen todo:
 
 No son afirmaciones de este documento: [tests/check_sdf.py](../tests/check_sdf.py)
 las comprueba sobre el SDF en cada corrida (hoy son 23 invariantes, I1 a I23),
-junto con 112 defectos plantados que tiene que detectar (90 en RISC-V).
+junto con 120 defectos plantados que tiene que detectar (91 en RISC-V).
 
 **Los slots como tabla.** `mercury_gate` gobierna una tabla estática de slots,
 no "un slot". Cada fila tiene, por separado: su par de anillos y su canal, su
@@ -177,8 +182,10 @@ TCP que se le enruta ([layout.h](../system/include/layout.h)) y, desde v0.4,
 La tabla muestra cuatro. Hay dos filas más, con el mismo molde: el **slot 4**
 (un programa de Windows sobre dAVE, Modbus/TCP por `:5030`, solo en aarch64,
 señuelo con perfil `plc`; sección 3.12) y, desde v1.3, el **slot 5** (un
-servidor HTTP/1.1 sobre LucAs, por `:8080`, de producción; sección 3.18).
-Ninguno de los dos tiene ventana ni gemelo.
+servidor HTTP/1.1 sobre LucAs, por `:8080`, de producción; sección 3.18) y,
+desde v1.4, el **slot 6** (el mismo servicio escrito para Windows, sobre dAVE,
+por `:8081`, solo en aarch64). Ninguno tiene ventana. El 6 tiene gemelo; el 4 y
+el 5, no.
 
 La conexión se enruta una sola vez, al abrirse, por el puerto local que informa
 `net_stack`. Ese dato viene del lado no confiable, y no importa: lo peor que
@@ -578,6 +585,30 @@ al sistema; esa llamada la recibe `dave_slot_4`, que atiende **20 funciones** de
 arranca. Para la frontera es un slot como los otros: una fila más de su tabla.
 LucAs no cambió por esto: son dos servidores de ABI que no se conocen.
 
+**Un servicio de Windows de verdad** (v1.4). Hasta v1.3 dAVE corría un solo
+programa, chico a propósito. En el slot 6 corre `httpd.exe`
+([httpd.rs](../execution/dave/guest/httpd.rs)): el servidor de notas HTTP del
+slot 5, escrito como se escribiría para Windows. Sirve para mostrar tres cosas
+del cargador que el otro programa no ejercitaba:
+
+| Qué trae el ejecutable | Cómo se ve que se cargó bien |
+|---|---|
+| Datos inicializados que se escriben (`.data`) | la nota arranca diciendo "sin novedad": esos bytes están en el archivo |
+| Una tabla de rutas con punteros a texto y a funciones (`.rdata`) | las rutas contestan. La imagen no se carga donde el archivo prefiere, así que cada puntero pasó por una reubicación |
+| Argumentos y entorno | la página lleva el nombre de `--name`, y el estado, el `SOTOS_SLOT` del entorno |
+
+Para eso la superficie de dAVE pasó de 20 a 27 funciones. Las 20 de antes no
+cambiaron de número; las siete nuevas van al final, y tres son *stubs* que
+contestan algo fijo. Qué PE32+ carga dAVE, campo por campo, está en
+[execution/dave/README.md](../execution/dave/README.md). `dave.c` es el mismo
+archivo para el slot 4, el 6 y el gemelo del 6: el armado le dice cuál.
+
+El slot 6 habla el HTTP estricto de la sección 3.18, con su clave y su
+atenuación. Y **Shadow Twin lo audita**: su gemelo es otro dAVE con el mismo
+ejecutable. Como el programa lee HTTP con tolerancia, un pedido sin `Host` (que
+la frontera corta) el gemelo lo atiende: diferencial Tipo I, con su `.mrepro` y
+su registro en sotTrace. Para verlo: `python3 tests/dave_http_qemu.py`.
+
 **3.13 Programas que entran y evidencia que sale, las dos cosas firmadas**
 (v0.9).
 
@@ -609,6 +640,16 @@ de Alpine sin modificar con la libwayland de Alpine, abren sus ventanas así:
 `ventana terminal` y `ventana visor` desde la consola del invitado. El marco
 `SOTBOX slot1` lo dibuja el compositor, y un programa no lo puede cambiar por más
 título que se ponga.
+
+**La nanoVM como puesto desechable** (v1.4). En el Linux del slot 1 hay más
+programas de Alpine sin modificar, para usar desde su terminal: el editor
+`nano`, `htop`, `lsof`, y `ip` y `ss`. Son diez paquetes más, fijados por su
+sha256; ningún PD enlaza nada de ellos. Y `slot 1 reset` se prueba como lo que
+es: el invitado arranca de su imagen con la memoria en cero, así que **nada de
+lo que se hizo adentro sobrevive**. En QEMU vuelve en unos 16 a 20 segundos, y
+mientras tanto las ventanas del operador y los otros slots no se enteran
+(`python3 tests/nanovm_apps_qemu.py`). Se probó sumar un tercer programa con
+ventana (`wev`): falla al arrancar contra `wayland_bridge`, y no se agregó.
 
 **3.15 Z Server: el mecanismo separado de la política** (v1.1,
 [userland/zserver/](../userland/zserver/README.md)). El compositor se partió en
@@ -646,6 +687,27 @@ recibe un cuadro armado para él, con sus propias ventanas y sin las de nadie
 más. Y el **portapapeles**: entre dominios distintos no pasa nada si el operador
 no lo autoriza con una tecla que atiende `z_core`; a quien se le bloquea se le
 contesta lo mismo que si estuviera vacío.
+
+**Z Server v2: el mosaico y el tamaño** (v1.4). `z_wm` decide ahora cómo se
+reparte la pantalla y cuánto mide cada ventana, y sigue sin ver un píxel:
+
+| Atajo | Qué decide `z_wm` |
+|---|---|
+| `Super+L` | el reparto: una principal y las demás apiladas, columnas iguales, o grilla |
+| `Super+Left` / `Super+Right` | dónde está la división entre la principal y la pila |
+| `Super+M` | que la ventana con foco sea la principal |
+| `Super+T` | que la ventana con foco entre al mosaico, o salga |
+| `Super+Shift+flecha`, o arrastrar un borde | el tamaño de la ventana con foco |
+
+No hubo que darle nada nuevo para ver. Un atajo le llega como el número de una
+tecla; un arrastre, como las coordenadas del puntero que ya recibía. Lo que
+publica sigue siendo una lista de rectángulos, y `z_core` la valida igual que
+antes ([zscene.h](../userland/zserver/zscene.h)). Cuando una ventana cambia de
+medida, `z_core` le avisa a su programa, como ya hacía al cambiar el mosaico.
+Si `z_wm` se reinicia, el reparto, la división y el orden vuelven con cada
+ventana. La captura señuelo tampoco depende de esto: con el escritorio en
+cualquier reparto, lo que recibe un slot no tiene un píxel del operador
+(`tests/hostile_slot_qemu.py`). Para verlo: `python3 tests/zwm_qemu.py`.
 
 **3.16 Dos clases de slot: producción sin maquillaje, señuelos creíbles** (v1.2,
 [persona.h](../drivers/net_stack/persona.h)). Es una regla de diseño antes que
@@ -1249,20 +1311,20 @@ Primero el resumen, y después el detalle de cada renglón.
 |---|---|---|---|
 | Kernel seL4 | existe para otras configuraciones; **no para las dos que usamos** (abajo) | | |
 | Microkit, sDDF, libvmm, lwIP | no | no | las nuestras, de punta a punta |
-| Topología (SDF) | no | no | `check_sdf.py`: 23 invariantes sobre el mismo archivo que usa Microkit, con 112 defectos plantados en aarch64 y 90 en RISC-V |
+| Topología (SDF) | no | no | `check_sdf.py`: 23 invariantes sobre el mismo archivo que usa Microkit, con 120 defectos plantados en aarch64 y 91 en RISC-V |
 | Etapa de enlace de DNP3 | no | **CBMC**: toda trama que el formato admite, en sus 251 largos y con cualquier contenido | corpus de 474 tramas contra un modelo; fuzzing igual en tres arquitecturas |
 | Lector de RESP | no | **CBMC**: todo mensaje de hasta 20 bytes | 6.167 mensajes contra un modelo |
 | Máquinas de sesión (DNP3 y RESP) | no | **CBMC**: toda secuencia de 6 mensajes | `session_test`, `gate_test`, QEMU |
-| Etapa de líneas y cabeceras de HTTP, y su máquina de sesión (v1.3) | no | no | 7.792 mensajes contra un modelo independiente; 31 defectos plantados; `gate_test`; por la red en QEMU |
+| Etapa de líneas y cabeceras de HTTP, y su máquina de sesión (v1.3) | no | **CBMC** (v1.4): memoria con todo byte cualquiera hasta 12 bytes (delimitar), 6 (pedido) y 8 (respuesta); y que lo aceptado tiene un solo final posible, en todas las secuencias de hasta 3 cabeceras con valor y cuerpo de un byte cualquiera. Sesión: toda secuencia de 6 mensajes | 7.792 mensajes contra un modelo independiente; 31 defectos plantados; `gate_test`; por la red en QEMU |
 | Reconocedores generados por comic | no | no en este árbol | dos front-ends, intérprete y nativo iguales; ver P-02 |
 | Anillos (`sot/ring.h`) | no | **CBMC**: con el otro extremo hostil, en anillos de hasta 32 bytes (el sistema usa de 4 a 28 KiB); sin el orden de memoria | cada extremo con los permisos del SDF; QEMU |
 | Épocas de conexión (`sot/stream.h`) | no | no | `gate_test`, slot hostil en QEMU |
 | Cápsulas (MCP1) | no | **CBMC**: qué se exige para aceptar una, y ningún acceso afuera; la criptografía, abstraída | vectores publicados y negativos |
 | Motor de sotDB | no | **Kani**: 26 propiedades de nodos, páginas de libres y superbloque, cada una con sus cotas; las transacciones, no | disco hostil, cortes en cada operación, modelo, fuzzing |
 | `mercury_gate` (`gate.c`), Shadow Twin | no | no | `gate_test`, slot hostil en QEMU |
-| sotTrace: numerar, encadenar, guardar y exportar (v1.3) | no | no | host (29 comprobaciones y 15 defectos plantados), QEMU, y el paquete verificado fuera del sistema |
+| sotTrace: numerar, encadenar, guardar y exportar (v1.3) | no | **CBMC** (v1.4), con el hash abstraído: con la página de una fuente hostil (3 eventos, su índice cambiando hasta 12 veces por llamada) nada se lee afuera; número siguiente, fuente cierta y el filtro de recientes, como pasos de una inducción desde cualquier estado. Guardar y exportar, no | host (30 comprobaciones y 16 defectos plantados), QEMU, y el paquete verificado fuera del sistema |
 | Z Server: lo que `z_core` acepta de la página de un cliente (`zsurface.c`) | no | **CBMC**: toda página, cambiando en cada lectura, y toda región | host, slot hostil en QEMU |
-| Z Server: la escena de `z_wm`, a qué le pega el puntero y la copia final de píxeles | no | **CBMC**: escenas de hasta 6 superficies, vistas de 4, pantalla de 4x3 | host y QEMU |
+| Z Server: la escena de `z_wm`, a qué le pega el puntero y la copia final de píxeles | no | **CBMC**: escenas de hasta 12 superficies al validar y 8 al buscar a qué le pega el puntero (v1.4; antes 6 y 4), pantalla de 4x3 | host y QEMU |
 | Z Server: la política (`wm.c`), el reinicio de `z_wm`, captura y portapapeles | no | no | host y QEMU, con `z_wm` muerto y colgado |
 | El resto de `z_core` y el puente Wayland | no | no | host y QEMU, con programas de verdad |
 | LucAs, dAVE, el VMM de sotHyper | no | no | host y QEMU |
@@ -1754,7 +1816,7 @@ herramienta: lo sostienen pruebas, con defectos plantados donde se dice.
 | Qué | Herramienta | Qué se comprobó | Con qué cotas |
 |---|---|---|---|
 | `zsurface.c` | CBMC | con la página del cliente devolviendo **un valor distinto en cada lectura**: si se acepta, el índice de buffer existe, `offset + stride * height` entra en la región sin que ninguna cuenta dé la vuelta, y el daño queda adentro. Con la página quieta, se acepta si y solo si es válida | toda página y toda región. "Todo píxel cae adentro" se comprueba además tal cual hasta 64 de lado; para más, sale de lo anterior por aritmética |
-| `zscene.c` | CBMC | de cualquier escena queda una vista con índices válidos, sin repetidos, rectángulos dentro de sus topes y un foco que existe | escenas de hasta **6** superficies; el sistema usa 32 |
+| `zscene.c` | CBMC | de cualquier escena queda una vista con índices válidos, sin repetidos, rectángulos dentro de sus topes y un foco que existe | escenas de hasta **12** superficies (v1.4; antes 6), y de 8 para el puntero; el sistema usa 32 |
 | `scene.c` (a qué le pega un punto) | CBMC | nada, o la ventana visible más alta que lo contiene; la barra no es de nadie; el puntero es de un cliente solo sobre el contenido con foco | vistas de **4** ventanas |
 | `decor.c` (la copia final) | CBMC | con un buffer que `zsurface.c` aceptaría, una ventana donde `zscene.c` la deja y un recorte cualquiera: toda lectura cae en la región del cliente y toda escritura en la pantalla | pantalla de hasta **4x3**, región de hasta 256 bytes |
 
@@ -1949,6 +2011,84 @@ cubrir:
 *Los defectos plantados de `net_stack.c`* corren solos con `make test-mutants`:
 nueve, cada uno con su imagen y su arranque. Tardan unos diez minutos y por eso
 no son parte de `make test`. En RISC-V cuatro se omiten (necesitan el slot 4).
+
+**Lo que agrega v1.4, y sus límites.** Programas más parecidos a los de verdad
+adentro de los slots, un escritorio que se acomoda, y verificación acotada de
+dos piezas de v1.3.
+
+*Qué PE32+ carga dAVE.* La tabla completa está en
+[execution/dave/README.md](../execution/dave/README.md). Lo que conviene tener
+presente:
+
+- *No es un Windows, ni Wine.* 27 funciones de `kernel32` y `ws2_32`. Un
+  programa compilado con Visual Studio importa además la biblioteca de C de
+  Microsoft, que no está: no carga. Los dos programas que corren son `no_std`,
+  hechos para esta superficie, y `httpd.exe` trae sus propias `memcpy` y
+  compañía.
+- *Los permisos de las secciones no se aplican.* `.text` se puede escribir y
+  `.data` se puede ejecutar: toda la región del programa es de lectura,
+  escritura y ejecución. El plano del sistema es estático y no hay quien cambie
+  permisos por página. El confinamiento no depende de eso (lo da el sotBox),
+  pero una defensa que un Windows sí tiene acá falta.
+- *Solo reubicaciones `DIR64`.* Son las que usa un PE32+ de ARM64. Otra cosa,
+  o un ejecutable sin tabla de reubicaciones, no carga.
+- *Tres de las funciones nuevas son stubs.* `GetCurrentProcessId` devuelve
+  siempre 4, `QueryPerformanceCounter` cuenta llamadas, `SetConsoleCtrlHandler`
+  no hace nada. Un programa que dependa de lo que devuelven de verdad se va a
+  equivocar.
+- *Argumentos y entorno son constantes del armado.* `GetEnvironmentVariableA`
+  distingue mayúsculas, y Windows no.
+- *Un proceso, un hilo, sin archivos, sin TLS, sin excepciones.* `.pdata` se
+  copia y nadie la usa.
+- *Ningún programa se probó en un Windows.* Acá no hay ninguno.
+- *El cargador no está verificado con una herramienta*: 18.485 comprobaciones
+  con `httpd.exe` entero y roto de a un byte, en el host.
+
+*Shadow Twin sobre HTTP.* Audita el slot 6, con un gemelo dAVE. El slot 5 (el
+mismo servicio sobre LucAs) sigue sin gemelo. El gemelo arranca de nuevo para
+cada muestra: un `GET` se juzga siempre contra la nota inicial, y una secuencia
+de pedidos no se audita. De una respuesta se mira el código y la forma, no el
+cuerpo.
+
+*La nanoVM.* Los programas nuevos son binarios de Alpine que corren dentro del
+invitado: nada de ellos está auditado ni hace falta que lo esté, porque el
+invitado entero es código no confiable. `slot 1 reset` borra la memoria del
+invitado y vuelve a copiar su imagen; no borra lo que el invitado ya mandó
+afuera (lo que pasó por Mercury, lo que quedó en sotTrace). Tarda entre 16 y 20
+segundos en QEMU. Lo de adentro se prueba de forma indirecta: la consola del
+invitado no sale del sistema. Y `sotsh` toma de a un pedido: lo que el operador
+tipea en los dos segundos que el VMM tarda en contestar un reinicio se pierde.
+
+*Z Server v2.* La política nueva (`scene.c`, `wm.c`) tiene pruebas de host, 27
+defectos plantados y una prueba en QEMU; **no** verificación acotada. Lo que sí
+la tiene es lo que hace `z_core` con lo que `z_wm` publica (abajo), que no
+cambió: por eso una política más compleja no agranda lo que hay que creer para
+que un cliente no se haga pasar por otro. Lo que no hace: minimizar, maximizar,
+recordar el tamaño de una ventana que se cierra. Un programa que no se redibuja
+cuando le cambian el tamaño queda recortado o con un borde vacío.
+
+*Verificación acotada nueva.* Los arneses de HTTP y de sotTrace dicen cosas
+sobre entradas muy chicas, y hay que leerlos así:
+
+- *HTTP.* "Todo byte cualquiera" llega a 12 bytes: ahí no entra ni un pedido
+  válido, es una prueba de memoria y nada más. La propiedad que importa (lo
+  aceptado no tiene `Transfer-Encoding`, tiene a lo sumo un `Content-Length`, el
+  cuerpo mide eso, y delimitar y reconocer coinciden) se prueba con la línea
+  inicial fija y hasta 3 cabeceras, con **un** byte cualquiera por valor. No
+  cubre valores largos cualesquiera ni un fin de línea cualquiera: se van de la
+  memoria que se le da al resolvedor.
+- *sotTrace.* El hash está abstraído: no se verifica SHA-256. Una fuente por
+  caso, con páginas de 3 eventos. Numerar sin saltos y no mentir la fuente son
+  pasos de una inducción, no corridas largas. El lazo que saltea eventos
+  pisados se corta por hipótesis a las 12 lecturas. Y una fuente puede escribir
+  en su propia página un evento de clase `PERDIDOS`: el contrato no lo impide.
+- *Z Server.* La validación de la escena de `z_wm` pasa de 6 a **12 ventanas**,
+  y a qué ventana le pega el puntero, de 4 a **8** (el sistema usa hasta 32).
+  Con 12, lo del puntero no terminó en veinte minutos y no se afirma. Los dos
+  casos grandes tardan unos veinte y unos diez minutos: `make verify` pasó de
+  cinco minutos a más de media hora.
+- CBMC encontró un defecto real, chico: `trace_recent` comparaba el slot pedido
+  como un byte, y pedir el 258 devolvía los del 2. Nadie lo llamaba así.
 
 ## 7. Niveles de ejecución
 

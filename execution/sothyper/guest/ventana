@@ -7,8 +7,10 @@
 #   ventana demo            el cliente de prueba wl_demo
 #
 # Cada programa tiene su socket Wayland y su túnel (guest/S45sotbox), y por eso los tres pueden
-# estar abiertos a la vez. Los dos primeros son binarios de Alpine sin modificar.
+# estar abiertos a la vez. Los dos primeros son binarios de Alpine sin modificar. Desde la terminal
+# se usan además nano, htop, lsof, ip y ss (v1.4), que están en /opt/alpine/bin.
 export XDG_RUNTIME_DIR=/run/sot HOME=/root XDG_CONFIG_HOME=/opt/alpine/etc
+export PATH=/opt/alpine/bin:$PATH
 # El mapa de teclado llega por el protocolo, pero libxkbcommon no arranca si su directorio no existe.
 export XKB_CONFIG_ROOT=/opt/alpine/etc
 case "$1" in

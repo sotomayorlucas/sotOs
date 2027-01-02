@@ -71,7 +71,7 @@ IMAGES := virtio_input_drv.elf virtio_gpu_drv.elf z_core.elf z_wm.elf sotos_term
           lucas_slot.elf lucas_slot2.elf sotbox_stub.elf mercury_shadow.elf twin_slot.elf twin_slot2.elf \
           lucas_slot3.elf twin_slot3.elf lucas_slot5.elf \
           sot_launcher.elf mercury_ui.elf \
-          virtio_blk_drv.elf sotfs.elf shadow_tick.elf sot_trace.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf)
+          virtio_blk_drv.elf sotfs.elf shadow_tick.elf sot_trace.elf $(if $(HAS_SOTHYPER),sothyper_vmm.elf) $(if $(HAS_DAVE),dave_slot.elf dave_slot6.elf twin_dave6.elf)
 ELFS   := $(addprefix $(B)/,$(IMAGES))
 
 all: $(B)/loader.img
@@ -259,7 +259,7 @@ $(B)/gen/%.cvm1: mercury/langsec/grammars/%.comic $(B)/comic-rs
 CAPS_OPEN_OBJ := $(patsubst %,$(O)/mercury/capsules/%.o,sha256 ed25519 node_id capsule_open)
 CAPS_SEAL_OBJ := $(CAPS_OPEN_OBJ) $(O)/mercury/capsules/capsule_seal.o
 # Claves por enlace (tools/mkkeys.c): de keys/<enlace>.seed si existe; si no, efímeras públicas.
-LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 gate_slot5 shadow_twin0 shadow_twin2 shadow_twin3 \
+LINKS    := gate_slot0 gate_slot1 gate_slot2 gate_slot3 gate_slot4 gate_slot5 gate_slot6 shadow_twin0 shadow_twin2 shadow_twin3 shadow_twin6 \
             images sotfs
 KEYS_DIR ?= keys
 # El nombre del sello lleva la lista de enlaces: agregar uno regenera las cabeceras.
@@ -297,13 +297,14 @@ $(B)/libmc_cvm.a: mercury/shadow_twin/cvm_ffi.rs $(wildcard mercury/langsec/cvm/
 	$(Q)COMIC_VM=$(CURDIR)/mercury/langsec/cvm/mod.rs $(RUSTC) --edition 2021 --target $(RUST_TARGET) \
 	    --crate-type staticlib -C opt-level=2 -C panic=abort -D warnings $< -o $@
 $(O)/mercury/shadow_twin/contract_image.o: mercury/shadow_twin/contract_image.S $(B)/gen/modbus_tcp_request.cvm1 \
-                                          $(B)/gen/dnp3_request.cvm1 $(B)/gen/resp_request.cvm1
+                                          $(B)/gen/dnp3_request.cvm1 $(B)/gen/resp_request.cvm1 $(B)/gen/http_request.cvm1
 	@mkdir -p $(dir $@)
 	$(Q)$(CC) $(CFLAGS) -DMODBUS_CVM1_PATH='"$(B)/gen/modbus_tcp_request.cvm1"' \
-	    -DDNP3_CVM1_PATH='"$(B)/gen/dnp3_request.cvm1"' -DRESP_CVM1_PATH='"$(B)/gen/resp_request.cvm1"' -c -o $@ $<
+	    -DDNP3_CVM1_PATH='"$(B)/gen/dnp3_request.cvm1"' -DRESP_CVM1_PATH='"$(B)/gen/resp_request.cvm1"' \
+	    -DHTTP_CVM1_PATH='"$(B)/gen/http_request.cvm1"' -c -o $@ $<
 # Un descriptor de auditoría por protocolo (audit.h); los de DNP3 y RESP usan la misma etapa previa que el gate.
-SHADOW_OBJ := $(patsubst %,$(O)/mercury/shadow_twin/%.o,shadow audit_modbus audit_dnp3 audit_resp contract_image) \
-              $(DNP3_OBJ) $(RESP_OBJ)
+SHADOW_OBJ := $(patsubst %,$(O)/mercury/shadow_twin/%.o,shadow audit_modbus audit_dnp3 audit_resp audit_http contract_image) \
+              $(DNP3_OBJ) $(RESP_OBJ) $(HTTP_OBJ)
 $(SHADOW_OBJ): $(CONTRACT_H) $(KEY_H)
 $(B)/mercury_shadow.elf: $(SHADOW_OBJ) $(CAPS_SEAL_OBJ) \
                          $(B)/libmc_cvm.a $(B)/libsddf_util_debug.a
@@ -517,6 +518,13 @@ $(DAVE_GUEST) $(B)/guest/gauge2.exe: execution/dave/guest/gauge.rs
 	    --check-cfg "cfg(gauge_v2)" $(DAVE_CFG) \
 	    -C linker=rust-lld -C link-arg=/entry:mainCRTStartup -C link-arg=/subsystem:console -C link-arg=/nodefaultlib \
 	    -C link-arg=/debug:none -C link-arg=/Brepro $< -o $@
+# El segundo programa de Windows (v1.4): un micro-servicio HTTP, para el slot 6. Mismas opciones.
+DAVE_HTTPD := $(B)/guest/httpd.exe
+$(DAVE_HTTPD): execution/dave/guest/httpd.rs
+	@mkdir -p $(dir $@)
+	$(Q)$(RUSTC) --edition 2021 -D warnings -A non_snake_case --target aarch64-pc-windows-msvc -C panic=abort -C opt-level=2 \
+	    -C linker=rust-lld -C link-arg=/entry:mainCRTStartup -C link-arg=/subsystem:console -C link-arg=/nodefaultlib \
+	    -C link-arg=/debug:none -C link-arg=/Brepro $< -o $@
 ifneq ($(HAS_DAVE),)
 $(O)/execution/dave/%.o: CFLAGS += -Imercury/capsules -Iexecution/lucas -Icore/image -I$(B)/gen/keys
 $(O)/execution/dave/dave.o: $(CONTRACT_H) $(KEY_H)
@@ -525,6 +533,28 @@ $(O)/execution/dave/guest_image.o: execution/lucas/guest_image.S $(DAVE_GUEST)
 	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(DAVE_GUEST)"' -c -o $@ $<
 $(B)/dave_slot.elf: $(patsubst %,$(O)/execution/dave/%.o,dave pe_image slot_link guest_image) $(O)/execution/lucas/capsule_intake.o \
                     $(IMAGE_OBJ) $(CAPS_OPEN_OBJ) $(B)/libsddf_util_debug.a
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+# El slot 6 y su gemelo (v1.4): el mismo dave.c con el servicio HTTP, su contrato, su puerto, sus
+# argumentos y su entorno. El gemelo cambia el par y la clave, como los de LucAs.
+DAVE_HTTP := -DDAVE_LABEL='"slot6"' -DDAVE_NUMBER=6 -DDAVE_CONTRACT_HEADER='"http_request.h"' \
+             -DDAVE_CONTRACT_HASH=HTTP_REQUEST_V1_GRAMMAR_HASH -DDAVE_GUEST_SIZE=L_SLOT6_GUEST_SIZE -DDAVE_PORT=L_SLOT6_PORT \
+             -DDAVE_COMMAND_LINE='"httpd.exe --name planta --port 8081"' -DDAVE_ENVIRONMENT='"SOTOS_SLOT=6\0SOTOS_ROL=produccion\0"'
+$(O)/execution/dave/dave_slot6.o: execution/dave/dave.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -Iexecution/lucas -Icore/image -I$(B)/gen/keys $(DAVE_HTTP) \
+	    -DDAVE_NODE_NAME='"sotos/slot/6"' -DDAVE_LINK_PK_HEADER='"gate_slot6_pk.h"' -c -o $@ $<
+$(O)/execution/dave/dave_twin6.o: execution/dave/dave.c $(CONTRACT_H) $(KEY_H)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -Imercury/capsules -Iexecution/lucas -Icore/image -I$(B)/gen/keys $(DAVE_HTTP) \
+	    -DDAVE_NODE_NAME='"sotos/twin/6"' -DDAVE_PEER_NAME='"sotos/pd/mercury_shadow"' -DDAVE_LINK_PK_HEADER='"shadow_twin6_pk.h"' -c -o $@ $<
+$(O)/execution/dave/guest_image_httpd.o: execution/lucas/guest_image.S $(DAVE_HTTPD)
+	@mkdir -p $(dir $@)
+	$(Q)$(CC) $(CFLAGS) -DGUEST_IMAGE_PATH='"$(DAVE_HTTPD)"' -c -o $@ $<
+DAVE_HTTP_COMMON := $(patsubst %,$(O)/execution/dave/%.o,pe_image slot_link guest_image_httpd) $(O)/execution/lucas/capsule_intake.o \
+                    $(IMAGE_OBJ) $(CAPS_OPEN_OBJ) $(B)/libsddf_util_debug.a
+$(B)/dave_slot6.elf: $(O)/execution/dave/dave_slot6.o $(DAVE_HTTP_COMMON)
+	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
+$(B)/twin_dave6.elf: $(O)/execution/dave/dave_twin6.o $(DAVE_HTTP_COMMON)
 	$(Q)$(LD) $(LDFLAGS) $(filter %.o,$^) $(LIBS) -o $@
 endif
 
@@ -681,7 +711,7 @@ QEMU_BASE := $(QEMU_MACHINE) $(subst @IMAGE@,$(B)/loader.img,$(QEMU_IMAGE)) \
     -device virtio-gpu-device,bus=virtio-mmio-bus.$(BUS_GPU),edid=off,blob=off,max_outputs=1,indirect_desc=off,event_idx=off \
     -device virtio-keyboard-device,bus=virtio-mmio-bus.$(BUS_KBD) \
     -device virtio-tablet-device,bus=virtio-mmio-bus.$(BUS_TABLET) \
-    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:58080-:8080 \
+    -netdev user,id=n0,hostfwd=tcp:127.0.0.1:15020-:502,hostfwd=tcp:127.0.0.1:25020-:5020,hostfwd=tcp:127.0.0.1:35020-:20000,hostfwd=tcp:127.0.0.1:45020-10.0.2.16:6379,hostfwd=tcp:127.0.0.1:55020-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:58080-:8080,hostfwd=tcp:127.0.0.1:58081-:8081 \
     -device virtio-net-device,netdev=n0,bus=virtio-mmio-bus.$(BUS_NET) \
     -drive file=$(SOTFS_IMG),if=none,format=raw,id=sotfs0 \
     -device virtio-blk-device,drive=sotfs0,bus=virtio-mmio-bus.$(BUS_BLK)
@@ -793,8 +823,14 @@ $(PERSONA_TEST): tests/host/persona_test.c $(PERSONA_C) drivers/net_stack/person
 	    mercury/gate/dnp3_decoy.c mercury/gate/resp_decoy.c mercury/dnp3/dnp3_link.c mercury/dnp3/dnp3_app.c mercury/resp/resp_wire.c
 
 # Z Server (v1.1): la lógica pura de z-core y de z-wm, juntas por las estructuras que cruzan entre ellos.
-ZSERVER_PURE := $(patsubst %,userland/zserver/%.c,scene decor wm zscene zsurface zclip zcapture)
-$(B)/host/zserver_test: tests/host/zserver_test.c $(ZSERVER_PURE) $(wildcard userland/zserver/*.h core/ipc_contracts/include/sot/z*.h)
+# Las cuatro variables son para tests/zwm_mutants.py (v1.4), que arma las dos pruebas con una copia de
+# scene.c o de wm.c con un defecto plantado.
+SCENE_C ?= userland/zserver/scene.c
+WM_C ?= userland/zserver/wm.c
+ZSERVER_TEST ?= $(B)/host/zserver_test
+COMPOSITOR_TEST ?= $(B)/host/compositor_test
+ZSERVER_PURE := $(SCENE_C) $(WM_C) $(patsubst %,userland/zserver/%.c,decor zscene zsurface zclip zcapture)
+$(ZSERVER_TEST): tests/host/zserver_test.c $(ZSERVER_PURE) $(wildcard userland/zserver/*.h core/ipc_contracts/include/sot/z*.h)
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
 	    -o $@ tests/host/zserver_test.c $(ZSERVER_PURE)
@@ -837,10 +873,10 @@ $(B)/host/pe_test: tests/host/pe_test.c execution/dave/pe_image.c execution/dave
 $(B)/host/ring_test: tests/host/ring_test.c core/ipc_contracts/include/sot/ring.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Icore/ipc_contracts/include -o $@ $<
-COMP_PURE := $(patsubst %,userland/zserver/%.c,scene decor wl_server)
-$(B)/host/compositor_test: tests/host/compositor_test.c $(COMP_PURE) $(wildcard userland/zserver/*.h)
+COMP_PURE := $(SCENE_C) $(patsubst %,userland/zserver/%.c,decor wl_server)
+$(COMPOSITOR_TEST): tests/host/compositor_test.c $(COMP_PURE) $(wildcard userland/zserver/*.h)
 	@mkdir -p $(dir $@)
-	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
+	$(Q)$(HOSTCC) -O1 -g -Wall -Wextra $(HOST_SAN) -Icore/ipc_contracts/include -Iuserland/zserver -Iuserland/libsotui \
 	    -o $@ tests/host/compositor_test.c $(COMP_PURE)
 # El mapa de teclado del puente entra al binario como una cadena generada de su .xkb.
 $(B)/gen/wb_keymap.h: userland/wayland_bridge/keymap.xkb tools/txt2c.py
@@ -870,7 +906,7 @@ $(B)/host/tunnel_host: tests/host/tunnel_host.c $(TUNNEL_HOST_SRC) $(TUNNEL_HOST
 $(B)/host/tunnel_filter_test: tests/host/tunnel_filter_test.c execution/sothyper/tunnel_filter.c execution/sothyper/tunnel_filter.h
 	@mkdir -p $(dir $@)
 	$(Q)$(HOSTCC) -O1 -Wall -Wextra -Iexecution/sothyper -o $@ $(filter %.c,$^)
-host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(B)/host/image_test $(B)/host/persona_test $(B)/host/trace_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
+host-tests: $(B)/host/tunnel_filter_test $(B)/host/capsule_test $(B)/host/capsule_intake_test $(B)/host/gate_test $(B)/host/session_test $(B)/host/dnp3_link_test $(B)/host/dnp3_vectors.txt $(B)/host/resp_wire_test $(B)/host/resp_vectors.txt $(B)/host/sotfs_test $(B)/host/store_test $(B)/probe/loader.img $(B)/hostile/loader.img $(B)/host/loader_test $(B)/host/pe_test $(DAVE_GUEST) $(DAVE_HTTPD) $(B)/host/image_test $(B)/host/persona_test $(B)/host/trace_test $(B)/host/zserver_test $(B)/host/dnp3_fuzz $(B)/guest/dnp3_fuzz.elf $(B)/host/sotfs_put $(B)/images/kv2.img $(if $(HAS_DAVE),$(B)/images/gauge2.img) $(B)/host/ring_test $(B)/host/compositor_test \
             $(B)/host/bridge_test $(B)/host/bridge_host $(B)/host/tunnel_host \
             $(B)/guest/modbus_server.elf $(B)/guest/wl_demo.elf $(B)/guest/wl_proxy.elf $(B)/guest/dnp3_outstation.elf $(B)/guest/kv_server.elf
 # Las pruebas reciben la arquitectura y el directorio del build por el entorno (tests/board.py).

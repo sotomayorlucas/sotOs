@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""dAVE atiende exactamente 20 funciones de Windows, y ninguna más.
+"""dAVE atiende exactamente 27 funciones de Windows, y ninguna más.
 
 Es para dAVE lo que check_lucas_syscalls.py para LucAs: la superficie que
 atiende un servidor de ABI es una decisión de alcance (docs/ROADMAP.md,
 principio 1), y no puede crecer sin que alguien la tome. Mira, en orden:
 
-1. El BINARIO. dave_slot.elf trae la tabla `dave_calls`, que es el único camino
-   por el que dave.c atiende una llamada. Se la lee del ELF: tiene que tener las
-   20 funciones de la lista de abajo, en su orden (el número de cada una es su
-   lugar, y es lo que ponen los trampolines), cada una con su función.
-2. El PROGRAMA. El ejecutable de Windows que se confina se lee con un lector de
-   PE escrito acá, en Python, que no comparte código con el cargador: es un
-   PE32+ ARM64 de consola y todo lo que importa está en la lista.
+1. Los BINARIOS. Cada servidor de la API (el del slot 4, el del slot 6 y el
+   gemelo del 6: el mismo dave.c) trae la tabla `dave_calls`, que es el único
+   camino por el que atiende una llamada. Se la lee del ELF: tiene que tener las
+   27 funciones de la lista de abajo, en su orden (el número de cada una es su
+   lugar, y es lo que ponen los trampolines), cada una con su función. Las
+   primeras 20 son las de v0.9, sin cambios; v1.4 agregó siete al final.
+2. Los PROGRAMAS. Cada ejecutable de Windows que se confina (gauge.exe y, desde
+   v1.4, httpd.exe) se lee con un lector de PE escrito acá, en Python, que no
+   comparte código con el cargador: es un PE32+ ARM64 de consola y todo lo que
+   importa está en la lista.
 3. Que LucAs no se enteró: ni sus fuentes ni sus binarios nombran nada de dAVE.
 4. La placa. Donde no hay Windows (RISC-V), ni el SDF ni el build tienen el slot.
 
@@ -31,9 +34,15 @@ from check_lucas_syscalls import read_at, symbols
 EXPECTED = ['kernel32!ExitProcess', 'kernel32!GetStdHandle', 'kernel32!WriteFile', 'kernel32!GetLastError',
             'kernel32!GetProcessHeap', 'kernel32!HeapAlloc', 'kernel32!HeapFree', 'kernel32!Sleep', 'kernel32!GetTickCount64',
             'ws2_32!WSAStartup', 'ws2_32!WSACleanup', 'ws2_32!WSAGetLastError', 'ws2_32!socket', 'ws2_32!bind', 'ws2_32!listen',
-            'ws2_32!accept', 'ws2_32!recv', 'ws2_32!send', 'ws2_32!closesocket', 'ws2_32!setsockopt']
+            'ws2_32!accept', 'ws2_32!recv', 'ws2_32!send', 'ws2_32!closesocket', 'ws2_32!setsockopt',
+            # v1.4: argumentos, entorno y lo que un servicio llama de rutina. Al final: los números de antes no cambian.
+            'kernel32!GetCommandLineA', 'kernel32!GetEnvironmentVariableA', 'kernel32!GetCurrentProcessId',
+            'kernel32!QueryPerformanceCounter', 'kernel32!SetConsoleCtrlHandler', 'ws2_32!shutdown', 'ws2_32!getsockname']
+FROZEN_V09 = 20                     # las primeras tantas son las de v0.9, en su orden
 ENTRY = struct.Struct('<QQ')        # dave_call_t: puntero al nombre, puntero a la función
 GUEST = os.path.join(board.BUILD, 'guest', 'gauge.exe')
+GUESTS = ('gauge.exe', 'httpd.exe')
+SERVERS = ('dave_slot.elf', 'dave_slot6.elf', 'twin_dave6.elf')
 
 
 def served(elf, syms):
@@ -141,19 +150,27 @@ def main():
     machine, subsystem, imports = pe_imports(exe)
     problems = import_problems(machine, subsystem, imports)
     check('el programa de Windows es un PE32+ ARM64 de consola, y sus %d imports estan en la lista' % len(imports), not problems, problems)
+    with open(os.path.join(board.BUILD, 'guest', 'httpd.exe'), 'rb') as f:
+        m2, s2, imports2 = pe_imports(f.read())
+    check('el servicio HTTP de Windows tambien, con sus %d imports; usa las siete funciones nuevas' % len(imports2),
+          not import_problems(m2, s2, imports2) and set(EXPECTED[FROZEN_V09:]) <= set(imports2), import_problems(m2, s2, imports2))
+    check('y el programa de v0.9 no usa ninguna de las nuevas: sigue dentro de las 20', not set(imports) & set(EXPECTED[FROZEN_V09:]))
+    check('las primeras 20 de la lista son las de v0.9', EXPECTED[:3] == ['kernel32!ExitProcess', 'kernel32!GetStdHandle', 'kernel32!WriteFile']
+          and EXPECTED[FROZEN_V09 - 1] == 'ws2_32!setsockopt' and len(EXPECTED) == 27)
     check('LucAs no nombra a dAVE', not dave_mentions(), dave_mentions())
 
     if board.has_dave():
-        syms = symbols('dave_slot.elf')
-        table = served('dave_slot.elf', syms)
-        check('dave_slot.elf atiende exactamente las 20 funciones de la lista congelada, en su orden', not table_problems(table),
-              table_problems(table))
-        check('y no trae el servidor de LucAs adentro', 'lucas_syscalls' not in syms)
+        for server in SERVERS:
+            syms = symbols(server)
+            table = served(server, syms)
+            check('%s atiende exactamente las 27 funciones de la lista congelada, en su orden' % server, not table_problems(table),
+                  table_problems(table))
+            check('y no trae el servidor de LucAs adentro', 'lucas_syscalls' not in syms)
         good = table or [(n, 1) for n in EXPECTED]
     else:
         with open(board.sdf(), encoding='utf-8') as f:
             check('en esta placa no hay dAVE: ni el SDF ni el build tienen el slot',
-                  'dave_slot' not in f.read() and not os.path.exists(os.path.join(board.BUILD, 'dave_slot.elf')))
+                  'dave_slot' not in f.read() and not any(os.path.exists(os.path.join(board.BUILD, e)) for e in SERVERS))
         board.omitted('la tabla de funciones de dave_slot.elf', 'no hay Windows para esta arquitectura')
         good = [(n, 1) for n in EXPECTED]
 

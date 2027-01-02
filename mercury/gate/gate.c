@@ -100,6 +100,7 @@
 #include "gate_slot3_sk.h"
 #include "gate_slot4_sk.h"
 #include "gate_slot5_sk.h"
+#include "gate_slot6_sk.h"
 #include "dnp3_decoy.h"
 #include "resp_decoy.h"
 #include "http_decoy.h"
@@ -116,9 +117,10 @@
 #define CH_SLOT3 10
 #define CH_SLOT4 11
 #define CH_SLOT5 12
+#define CH_SLOT6 13
 
 /* setvar_vaddr en el SDF. Los de un slot quedan en 0 si el SDF no lo tiene. */
-uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, slot5_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
+uintptr_t net_vaddr, slot0_vaddr, slot1_vaddr, slot2_vaddr, slot3_vaddr, slot4_vaddr, slot5_vaddr, slot6_vaddr, tap_vaddr, ctl_vaddr, status_vaddr, events_vaddr, shadow_events_vaddr;
 uintptr_t fs_log_vaddr;         /* anillo de evidencia hacia sotfs; 0 si el SDF no tiene sotfs */
 uintptr_t shadow_verdict_vaddr; /* veredictos de Shadow Twin; 0 si el SDF no lo tiene */
 
@@ -198,6 +200,9 @@ static slot_t slots[SLOT_MAX] = {
     { .label = "slot5", .kind = "LucAs", .node_name = "sotos/slot/5", .ch = CH_SLOT5, .port = L_SLOT5_PORT,
       .proto = &proto_http, .ring_vaddr = &slot5_vaddr, .seed = mc_gate_slot5_seed, .public_key = mc_gate_slot5_public,
       .key_ephemeral = MC_GATE_SLOT5_KEY_IS_EPHEMERAL, .audited = false, .decoys = &http_decoy_table_slot5 },
+    { .label = "slot6", .kind = "dAVE", .node_name = "sotos/slot/6", .ch = CH_SLOT6, .port = L_SLOT6_PORT,
+      .proto = &proto_http, .ring_vaddr = &slot6_vaddr, .seed = mc_gate_slot6_seed, .public_key = mc_gate_slot6_public,
+      .key_ephemeral = MC_GATE_SLOT6_KEY_IS_EPHEMERAL, .audited = true, .decoys = &http_decoy_table_slot5 },
 };
 
 /* Conexiones, por id global: el cupo del slot s es [s * L_SLOT_CONNS, (s + 1) * L_SLOT_CONNS). */

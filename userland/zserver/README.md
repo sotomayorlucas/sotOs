@@ -94,6 +94,27 @@ esperar a nadie, y mientras z_wm no lo acuse le corrige cualquier escena.
 `Super+Esc` operador · `Super+Tab` siguiente ventana · `Super+Space` lanzador ·
 `Super+1..4` escritorio · `Super+Shift+1..4` manda la ventana con foco a ese
 escritorio · `Super+Enter` / `Super+Backspace` autoriza o niega un pegado.
+
+Desde v1.4 (Z Server v2), el mosaico y el tamaño. Todos actúan sobre el
+escritorio a la vista y, los que tocan una ventana, sobre la que tiene el foco:
+
+| Atajo | Qué hace |
+|---|---|
+| `Super+L` | el reparto siguiente: principal y pila, columnas iguales, grilla |
+| `Super+Left` / `Super+Right` | corre la división entre la principal y la pila (64 píxeles; cada lado conserva 320) |
+| `Super+M` | la ventana con foco pasa a ser la principal |
+| `Super+T` | la ventana con foco entra al mosaico, o sale de él y queda donde está |
+| `Super+Shift+flecha` | le cambia el tamaño por su borde derecho o el de abajo, de a 32 píxeles |
+| arrastrar un borde | le cambia el tamaño con el puntero: el izquierdo, el derecho, el de abajo, o dos cerca de una esquina inferior. La barra de título sigue moviendo |
+
+Una ventana no mide menos de 160 × 96 ni más que la pantalla, y nunca queda
+sobre la barra superior. Todo eso lo decide `z_wm` con rectángulos
+([scene.h](scene.h)): no mapea un píxel, un título ni una tecla, igual que
+antes (`tests/check_sdf.py`, I21). `z_core` le pasa la tecla y, cuando una
+ventana cambia de medida, le avisa el tamaño nuevo a su programa, como ya
+hacía cuando cambiaba el mosaico. Si `z_wm` se reinicia, el reparto, la
+división y el orden vuelven con cada ventana: viajan en las marcas que `z_core`
+le guarda. Para verlo: `python3 tests/zwm_qemu.py captura.png`.
 `Super+F11` y `Super+F12` son un **gancho de prueba**: hacen fallar y colgarse a
 z_wm de verdad, para `tests/zserver_qemu.py`; solo los alcanza el teclado.
 

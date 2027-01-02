@@ -31,7 +31,7 @@ import zlib
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import board
 import smoke_qemu as smoke
-from qemu_harness import Qemu
+from qemu_harness import SLOW, Qemu
 from smoke_qemu import AMBER, FLOAT_BORDER, READ_0_2, TEAL, bright, check, dimmed, exchange, near, results, wait_slot1
 
 # Dónde aparecen: los pone el compositor (scene_show_floating), siempre igual. Con marco de 4 y
@@ -110,7 +110,7 @@ def looks_like_picture(shot):
 
 def until(condition, timeout=40.0):
     """Espera a que se cumpla; devuelve si se cumplió."""
-    deadline = time.time() + timeout
+    deadline = time.time() + timeout * SLOW
     while time.time() < deadline:
         if condition():
             return True

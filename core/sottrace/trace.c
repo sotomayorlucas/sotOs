@@ -90,7 +90,8 @@ unsigned trace_recent(const trace_t *t, int slot, unsigned max, const sot_trace_
     /* Del más nuevo hacia atrás hasta juntar `max`, y después se dan vuelta. */
     for (uint64_t back = 0; back < have && n < max; back++) {
         const sot_trace_rec_t *r = &t->tail[(t->seq - 1 - back) % TRACE_TAIL];
-        if (slot >= 0 && sot_trace_slot(&r->ev) != (uint8_t)slot) continue;
+        /* Como enteros: un `slot` de 256 o más no es el slot 0 (lo encontró CBMC, tests/cbmc/trace_harness.c). */
+        if (slot >= 0 && (int)sot_trace_slot(&r->ev) != slot) continue;
         out[n++] = r;
     }
     for (unsigned i = 0; i < n / 2; i++) {

@@ -213,7 +213,9 @@ static void cmd_help(void)
         "  trace status | trace export [n]   cuanto se junto y se perdio; y el paquete forense firmado, por el serie\r\n"
         "  history | clear | help\r\n"
         "Teclas de Z Server: Super+Tab foco, Super+Space lanzador, Super+Esc operador, Super+1..4 escritorio\r\n"
-        "  (con Shift: manda la ventana), Super+Enter autoriza un pegado entre dominios. En la terminal:\r\n"
+        "  (con Shift: manda la ventana), Super+Enter autoriza un pegado entre dominios.\r\n"
+        "Mosaico: Super+L reparto, Super+Left/Right division, Super+M principal, Super+T entra o sale,\r\n"
+        "  Super+Shift+flecha tamano; arrastrar un borde tambien cambia el tamano. En la terminal:\r\n"
         "  Ctrl+Shift+C copia el renglon, Ctrl+Shift+V pega.\r\n");
 }
 

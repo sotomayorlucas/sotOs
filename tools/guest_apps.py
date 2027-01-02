@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Saca de los paquetes de Alpine lo que hace falta para correr dos programas en la nanoVM.
+"""Saca de los paquetes de Alpine lo que hace falta para correr unos pocos programas en la nanoVM.
 
 El rootfs de referencia de libvmm usa glibc y los programas de Alpine usan musl:
 conviven porque cada uno nombra a su propio cargador. Acá se arma /opt/alpine con
@@ -21,7 +21,12 @@ import struct
 import sys
 import tarfile
 
-PROGRAMS = ('havoc', 'swayimg')
+# Dos con ventana desde v0.9 (una terminal y un visor). Desde v1.4, para usar desde esa terminal: un
+# editor, diagnóstico y red.
+PROGRAMS = ('havoc', 'swayimg', 'nano', 'htop', 'lsof', 'ip', 'ss')
+BIN_DIRS = ('usr/bin/', 'bin/', 'sbin/', 'usr/sbin/')
+# Lo que nano y htop necesitan saber de la terminal donde corren (havoc se anuncia como xterm).
+TERMINFO = ('etc/terminfo/x/xterm', 'etc/terminfo/x/xterm-256color', 'etc/terminfo/l/linux', 'etc/terminfo/v/vt100')
 LOADER = 'ld-musl-aarch64.so.1'
 LIBC = 'libc.musl-aarch64.so.1'         # el nombre con que las bibliotecas piden la libc: es el cargador
 PICTURE = 'usr/share/icons/hicolor/256x256/apps/swayimg.png'
@@ -77,10 +82,15 @@ def main():
     files = index(packages)
     chosen, pending = {}, []
     for program in PROGRAMS:
-        if 'usr/bin/' + program not in files:
+        found = next((d + program for d in BIN_DIRS if d + program in files), None)
+        if not found:
             raise SystemExit('guest_apps: falta el paquete de %s: correr third_party/fetch.sh' % program)
-        chosen[PREFIX + 'bin/' + program] = files['usr/bin/' + program]
-        pending += needed(files['usr/bin/' + program])
+        chosen[PREFIX + 'bin/' + program] = files[found]
+        pending += needed(files[found])
+    for entry in TERMINFO:
+        if entry not in files:
+            raise SystemExit('guest_apps: falta %s (ncurses-terminfo-base): correr third_party/fetch.sh' % entry)
+        chosen[entry] = files[entry]
     while pending:
         name = pending.pop()
         if name == LIBC or PREFIX + 'lib/' + name in chosen:
@@ -95,10 +105,10 @@ def main():
     os.makedirs(out)
     arguments = []
     for i, (name, data) in enumerate(sorted(chosen.items())):
-        local = os.path.join(out, '%02d' % i)
+        local = os.path.join(out, '%03d' % i)
         with open(local, 'wb') as f:
             f.write(data)
-        arguments.append('%s=%s:%s' % (name, local, '644' if name.endswith(('.png', '.path')) else '755'))
+        arguments.append('%s=%s:%s' % (name, local, '644' if name.endswith(('.png', '.path')) or name.startswith('etc/terminfo/') else '755'))
     with open(os.path.join(out, '.list'), 'w', encoding='utf-8') as f:
         f.write(' '.join(arguments) + '\n')
     print('guest_apps: %d archivos, %d KiB' % (len(chosen), sum(map(len, chosen.values())) // 1024))

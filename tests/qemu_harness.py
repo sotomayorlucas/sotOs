@@ -67,13 +67,35 @@ def split_pattern(text):
     return re.compile('|'.join(re.escape(text[:k]) + gap + re.escape(text[k:]) for gap in gaps for k in range(1, len(text))))
 
 
+_handed_out = set()
+
+
 def free_port():
-    """Un puerto TCP libre del host (se suelta antes de que QEMU lo tome)."""
-    s = socket.socket()
-    s.bind(('127.0.0.1', 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    """Un puerto TCP libre del host (se suelta antes de que QEMU lo tome), distinto de los que ya se
+    dieron: el sistema puede ofrecer dos veces el mismo, y QEMU no arranca con un puerto repetido."""
+    while True:
+        s = socket.socket()
+        s.bind(('127.0.0.1', 0))
+        port = s.getsockname()[1]
+        s.close()
+        if port not in _handed_out:
+            _handed_out.add(port)
+            return port
+
+
+KERNEL_NOTICE = re.compile(r'\x1b\[0m\x1b\[1m<<.*?>>\x1b\[0m\n')
+_PD_NAMES = ('mercury_gate', 'mercury_shadow', 'mercury_ui', 'net_stack', 'sotfs', 'sot_trace', 'sot_web', 'z_core', 'z_wm',
+             'lucas', 'twin', 'dave', 'sothyper', 'hostil', 'slot0', 'slot1', 'slot2', 'slot3', 'slot4', 'slot5', 'slot6')
+
+
+def without_others(text, mine):
+    """El serie, sin lo que escribieron los demás: saca los avisos del kernel de depuración y cada renglón
+    entero de otro proceso, empiece donde empiece (también en medio de un renglón de `mine`, que es
+    como queda cuando lo interrumpen). Lo que era de `mine` vuelve a quedar pegado. No inventa texto:
+    solo saca. Es para preguntar "¿dijo esto?", no para medir cuándo."""
+    others = '|'.join(re.escape(n) for n in _PD_NAMES if not n.startswith(mine) and not mine.startswith(n))
+    text = KERNEL_NOTICE.sub('', text.replace('\r', ''))
+    return re.sub(r'(?:%s)\w*(?:: |\|)[^\n]*\n' % others, '', text)
 
 
 DISK_BYTES = 16 * 1024 * 1024
@@ -117,14 +139,15 @@ class Qemu:
         # desde v1.3 tienen dirección propia (L_DECOY3_IP y L_DECOY4_IP de layout.h): a ellos se
         # llega por esa dirección.
         self.host_port = self.host_port1 = self.host_port2 = self.host_port3 = self.host_port4 = self.host_port5 = None
+        self.host_port6 = None                  # :8081 (slot 6, el servicio HTTP de Windows; v1.4)
         if net:
-            self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4, self.host_port5 = (
-                free_port() for _ in range(6))
+            self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4, self.host_port5, self.host_port6 = (
+                free_port() for _ in range(7))
             args += ['-netdev', 'user,id=n0,hostfwd=tcp:127.0.0.1:%d-:502,hostfwd=tcp:127.0.0.1:%d-:5020,'
                                 'hostfwd=tcp:127.0.0.1:%d-:20000,hostfwd=tcp:127.0.0.1:%d-10.0.2.16:6379,'
-                                'hostfwd=tcp:127.0.0.1:%d-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:%d-:8080' % (
+                                'hostfwd=tcp:127.0.0.1:%d-10.0.2.17:5030,hostfwd=tcp:127.0.0.1:%d-:8080,hostfwd=tcp:127.0.0.1:%d-:8081' % (
                                     self.host_port, self.host_port1, self.host_port2, self.host_port3, self.host_port4,
-                                    self.host_port5),
+                                    self.host_port5, self.host_port6),
                      '-device', 'virtio-net-device,netdev=n0,bus=' + board.bus('NET')]
         self.disk_path = disk or blank_disk(os.path.join(self.dir, 'sotfs.img'))
         args += ['-drive', 'file=%s,if=none,format=raw,id=sotfs0' % self.disk_path,

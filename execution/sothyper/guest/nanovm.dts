@@ -64,7 +64,7 @@
 	chosen {
 		bootargs = "console=hvc0 loglevel=6";
 		linux,initrd-start = <0x4d000000>;
-		linux,initrd-end = <0x4e000000>;
+		linux,initrd-end = <0x4f000000>;
 	};
 
 	/* SPI 42 a 46: INTID 74 a 78 (VM_CONSOLE_IRQ, VM_WL_IRQ, VM_NET_IRQ, VM_WL2_IRQ, VM_WL3_IRQ).

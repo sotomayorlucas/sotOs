@@ -6,6 +6,10 @@
  * atajo, y en cuál de los escritorios está cada una. Lo recibe como eventos de
  * z-core y lo contesta como una escena (sot/zwm.h).
  *
+ * Desde v1.4 (Z Server v2) decide además cómo se reparte el mosaico de cada
+ * escritorio (tres repartos, una división que se corre, qué ventana es la
+ * principal) y el tamaño de una ventana, con el teclado o arrastrando un borde.
+ *
  * No ve píxeles, títulos ni teclas, y no puede: z-wm no mapea nada de eso
  * (tests/check_sdf.py). De cada ventana conoce un identificador y su dominio de
  * confianza, que es un dato que le llega y no algo que proponga.
@@ -31,6 +35,14 @@
 #define WM_F_MOVED 16u
 #define WM_F_WS_SHIFT 5
 #define WM_F_WS_MASK 3u
+/* Z Server v2 (v1.4). El lugar de la ventana en el mosaico, y el reparto y la división de SU
+ * escritorio (repetidos en cada ventana: es donde z-core le guarda cosas a z-wm). */
+#define WM_F_RANK_SHIFT 7
+#define WM_F_RANK_MASK 31u      /* 0..31: scene.c los mantiene en ese rango */
+#define WM_F_LAYOUT_SHIFT 13
+#define WM_F_LAYOUT_MASK 3u
+#define WM_F_SPLIT_SHIFT 15
+#define WM_F_SPLIT_MASK 0x1FFFFu    /* la división, en píxeles */
 
 typedef enum { WM_NOTHING = 0, WM_CHANGED, WM_TEST_CRASH, WM_TEST_HANG } wm_action_t;
 

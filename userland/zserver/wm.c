@@ -77,7 +77,18 @@ static void adopt(wm_t *w, int id, const z_wm_event_t *e)
         kind = SCENE_TILED;
     }
     s->win[id] = (scene_win_t){ .used = true, .visible = (e->wm_flags & WM_F_SHOWN) != 0, .focusable = true,
-                                .moved = (e->wm_flags & WM_F_MOVED) != 0, .kind = kind, .outer = { e->x, e->y, e->w, e->h } };
+                                .moved = (e->wm_flags & WM_F_MOVED) != 0, .kind = kind, .outer = { e->x, e->y, e->w, e->h },
+                                .rank = (int)((e->wm_flags >> WM_F_RANK_SHIFT) & WM_F_RANK_MASK) };
+    /* El reparto y la división de ese escritorio viajan repetidos en cada una de sus ventanas: se
+     * toman de la que llegue. Un valor que no sirve se ignora y queda el de arranque. */
+    scene_layout_t layout = (scene_layout_t)((e->wm_flags >> WM_F_LAYOUT_SHIFT) & WM_F_LAYOUT_MASK);
+    int split = (int)((e->wm_flags >> WM_F_SPLIT_SHIFT) & WM_F_SPLIT_MASK);
+    if (layout < SCENE_LAYOUTS) {
+        s->layout = layout;
+    }
+    if (split >= SCENE_SPLIT_MIN && split <= s->screen_w - SCENE_SPLIT_MIN) {
+        s->split = split;
+    }
     s->z[s->nz++] = id;                     /* llegan del fondo hacia arriba */
     if (kind == SCENE_FLOATING) {
         s->floats++;
@@ -239,6 +250,20 @@ static bool on_shortcut(wm_t *w, const z_wm_event_t *e)
     }
     if (e->a == Z_KEY_WORKSPACE) return on_workspace(w, e->b);
     if (e->a == Z_KEY_SEND) return on_send(w, e->b);
+    /* Z Server v2: el mosaico y el tamaño. Todo sobre la ventana con foco de este escritorio. */
+    int id = s->focus;
+    if (e->a == Z_KEY_LAYOUT) return scene_set_layout(s, (scene_layout_t)((s->layout + 1) % SCENE_LAYOUTS));
+    if (e->a == Z_KEY_SPLIT && e->b <= Z_DIR_RIGHT) return scene_split_by(s, e->b == Z_DIR_LEFT ? -SCENE_SPLIT_STEP : SCENE_SPLIT_STEP);
+    if (id < 0) return false;
+    if (e->a == Z_KEY_MASTER) return scene_promote(s, id);
+    if (e->a == Z_KEY_TILE) {
+        bool in_mosaic = s->win[id].kind == SCENE_TILED && !s->win[id].moved;
+        return scene_tile(s, id, !in_mosaic);
+    }
+    if (e->a == Z_KEY_RESIZE) {
+        static const int dw[] = { -SCENE_STEP, SCENE_STEP, 0, 0 }, dh[] = { 0, 0, -SCENE_STEP, SCENE_STEP };
+        return e->b <= Z_DIR_DOWN && scene_resize_by(s, id, dw[e->b], dh[e->b]);
+    }
     return false;
 }
 
@@ -319,8 +344,11 @@ void wm_scene(const wm_t *w, z_scene_t *out)
         for (int i = 0; i < s->nz && n < Z_SCENE_MAX; i++) {
             int id = s->z[i];
             const scene_win_t *win = &s->win[id];
+            uint32_t rank = win->rank < 0 ? 0 : (uint32_t)win->rank > WM_F_RANK_MASK ? WM_F_RANK_MASK : (uint32_t)win->rank;
             uint32_t flags = (win->visible ? WM_F_SHOWN : 0) | ((uint32_t)win->kind << WM_F_KIND_SHIFT) | (win->moved ? WM_F_MOVED : 0)
-                             | (k << WM_F_WS_SHIFT) | (win->visible && k == w->current ? Z_WIN_VISIBLE : 0);
+                             | (k << WM_F_WS_SHIFT) | (win->visible && k == w->current ? Z_WIN_VISIBLE : 0)
+                             | (rank << WM_F_RANK_SHIFT) | ((uint32_t)s->layout << WM_F_LAYOUT_SHIFT)
+                             | (((uint32_t)s->split & WM_F_SPLIT_MASK) << WM_F_SPLIT_SHIFT);
             out->entry[n] = (z_scene_entry_t){ .gid = w->gid[id], .x = win->outer.x, .y = win->outer.y, .w = win->outer.w,
                                                .h = win->outer.h, .z_order = n, .flags = flags };
             n++;

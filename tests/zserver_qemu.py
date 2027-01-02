@@ -168,6 +168,8 @@ def main():
         q.wait_serial('mercury_gate: listo', 60, split_ok=True)
         check('la nanoVM arranca y su servidor contesta', wait_slot1(q))
         shot = lambda: Shot(q, tmp)
+        # Como en desktop_apps_qemu.py: la cascada de flotantes depende de quién llega primero.
+        apps.until(lambda: apps.near(shot().at(*apps.FLOAT_BORDER), apps.AMBER), 90)
         apps.open_both(q, shot)
         q.wait_serial('z_wm listo (arranque 1', 5, split_ok=True)
         crash(q, shot)
